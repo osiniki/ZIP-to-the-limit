@@ -5,7 +5,7 @@ export function makeBrunsli(module) {
   const run = (fn, u8) => {
     const x = instantiate(module);
     const p = put(x, "bs_alloc", u8);
-    if (!x[fn](p, u8.length)) throw new Error(fn === "bs_encode" ? "このJPEGは扱えませんでした" : "JPEGの復元に失敗しました");
+    if (!x[fn](p, u8.length)) throw new Error(fn === "bs_encode" ? "This JPEG is not supported" : "Could not restore the JPEG");
     return get(x, x.bs_out_ptr(), x.bs_out_len());
   };
   return { c: (u8) => run("bs_encode", u8), d: (u8) => run("bs_decode", u8) };

@@ -45,7 +45,7 @@ export function decodeSpec(u8, o) {
   return [{ s: b & 15, d: (b >> 4) & 1, t: (b >> 5) & 1, c, off }, o];
 }
 function varint(n) { const a = []; while (n >= 128) { a.push((n % 128) | 128); n = Math.floor(n / 128); } a.push(n); return a; }
-function getVarint(u8, o) { let n = 0, mul = 1, b; do { b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
+function getVarint(u8, o) { let n = 0, mul = 1, b, k = 0; do { if (o >= u8.length || k++ > 7) throw new Error("The file is damaged"); b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
 
 // header size of a few uncompressed formats, so records line up
 export function guessOffset(u8) {

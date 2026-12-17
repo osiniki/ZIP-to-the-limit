@@ -1,13 +1,15 @@
 {
-  "name": "full-power",
-  "version": "2.0.0",
-  "description": "元に戻せる範囲で限界まで圧縮するブラウザアプリ",
+  "name": "zip-to-the-limit",
+  "version": "3.0.0",
+  "description": "元に戻せる範囲で限界まで圧縮するブラウザアプリ ZIP to the limit",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "esbuild src/worker.js --bundle --format=iife --minify --outfile=app/worker.js --external:module --define:import.meta.url=undefined && cp node_modules/brotli-wasm/pkg.web/brotli_wasm_bg.wasm app/brotli.wasm && cp node_modules/@bokuweb/zstd-wasm/dist/web/zstd.wasm app/zstd.wasm && cp node_modules/7z-wasm/7zz.wasm app/7zz.wasm",
     "test": "esbuild test/roundtrip.mjs --bundle --platform=node --format=esm --outfile=build/test.mjs --external:module --banner:js=\"import {createRequire as __cr} from 'module'; const require=__cr(import.meta.url);\" && node build/test.mjs",
-    "build:native": "sh native/build.sh"
+    "build:native": "sh native/build.sh",
+    "test:regress": "esbuild test/regress.mjs --bundle --platform=node --format=esm --outfile=build/regress.mjs --external:module --banner:js=\"import {createRequire as __cr} from 'module'; const require=__cr(import.meta.url);\" && node build/regress.mjs",
+    "test:fuzz": "esbuild test/fuzz.mjs --bundle --platform=node --format=esm --outfile=build/fuzz.mjs --external:module --banner:js=\"import {createRequire as __cr} from 'module'; const require=__cr(import.meta.url);\" && node build/fuzz.mjs"
   },
   "dependencies": {
     "@bokuweb/zstd-wasm": "0.0.28",

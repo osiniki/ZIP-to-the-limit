@@ -8,7 +8,7 @@ const MIN = 32; // smaller streams are not worth it
 const td = new TextDecoder();
 
 function putV(a, n) { while (n >= 128) { a.push((n % 128) | 128); n = Math.floor(n / 128); } a.push(n); }
-function getV(u8, o) { let n = 0, mul = 1, b; do { b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
+function getV(u8, o) { let n = 0, mul = 1, b, k = 0; do { if (o >= u8.length || k++ > 7) throw new Error("The restore data is damaged"); b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
 
 const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
 function crc32(u8, c = -1) { for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return c; }
@@ -224,9 +224,12 @@ export function unpack(u8, pf, onProgress = () => {}, jpeg = null) {
     packed: regions.reduce((s, r) => s + r.len, 0), unpacked: regions.reduce((s, r) => s + r.raw.length, 0) };
 }
 
-export function repack(t, pf, onProgress = () => {}, jpeg = null) {
-  if (t[0] !== 0x44 || t[1] !== 0x46 || t[2] !== 0x4c || t[3] !== 0x31) throw new Error("復元データが壊れています");
+// expect: the restored size when known (0 = unknown); checked before any
+// large allocation, so a damaged or crafted file cannot ask for huge memory
+export function repack(t, pf, onProgress = () => {}, jpeg = null, expect = 0) {
+  if (t[0] !== 0x44 || t[1] !== 0x46 || t[2] !== 0x4c || t[3] !== 0x31) throw new Error("The restore data is damaged");
   let o = 4, n; [n, o] = getV(t, o);
+  if (n > t.length) throw new Error("The restore data is damaged");
   const regs = []; let pos = 0;
   for (let i = 0; i < n; i++) {
     let gap, len, rl, dl; [gap, o] = getV(t, o); [len, o] = getV(t, o); const kind = t[o++]; [rl, o] = getV(t, o); [dl, o] = getV(t, o);
@@ -235,32 +238,37 @@ export function repack(t, pf, onProgress = () => {}, jpeg = null) {
     regs.push(r); pos = r.off + len;
   }
   let skelLen; [skelLen, o] = getV(t, o);
+  const total = skelLen + regs.reduce((s, r) => s + r.len, 0);
+  const bad = o + skelLen + regs.reduce((s, r) => s + r.dl + r.rl, 0) > t.length || (expect && total !== expect) || total > 2 ** 32 ||
+    regs.some((r) => r.off + r.len > total);
+  if (bad) throw new Error("The restore data is damaged");
   const skel = t.subarray(o, o + skelLen); o += skelLen;
   let dp = o, rp = o + regs.reduce((s, r) => s + r.dl, 0);
-  const out = new Uint8Array(skelLen + regs.reduce((s, r) => s + r.len, 0));
+  const out = new Uint8Array(total);
   let w = 0, sp = 0, prev = 0, i = 0;
   for (const r of regs) {
     const gap = r.off - prev;
     out.set(skel.subarray(sp, sp + gap), w); w += gap; sp += gap;
     const diff = t.subarray(dp, dp + r.dl); let raw = t.subarray(rp, rp + r.rl); dp += r.dl; rp += r.rl;
-    if (r.kind >= 2) { if (!jpeg) throw new Error("JPEGを戻す部品を読み込めませんでした"); raw = jpeg.d(raw); }
+    if (r.kind >= 2) { if (!jpeg) throw new Error("Could not load the JPEG restorer"); raw = jpeg.d(raw); }
     if (r.kind === 2) {
-      if (raw.length !== r.len) throw new Error("JPEGの長さが合いません");
+      if (raw.length !== r.len) throw new Error("A JPEG has the wrong length");
       out.set(raw, w); w += raw.length; prev = r.off + r.len; onProgress(++i / regs.length); continue;
     }
     const def = pf.reencode(diff, raw);
-    if (!def) throw new Error("圧縮部分の組み立て直しに失敗しました");
-    if (r.kind === 0 || r.kind === 3) { if (def.length !== r.len) throw new Error("圧縮部分の長さが合いません"); out.set(def, w); w += def.length; }
+    if (!def) throw new Error("Could not rebuild a compressed part");
+    if (r.kind === 0 || r.kind === 3) { if (def.length !== r.len) throw new Error("A compressed part has the wrong length"); out.set(def, w); w += def.length; }
     else {
       const zl = new Uint8Array(def.length + 6); zl.set(r.head, 0); zl.set(def, 2); zl.set(r.tail, 2 + def.length);
       let zp = 0;
       for (const len of r.chunks) {
+        if (len > zl.length - zp) throw new Error("Could not rebuild the PNG");
         const c = new Uint8Array(12 + len), dv = new DataView(c.buffer);
         dv.setUint32(0, len); c.set([73, 68, 65, 84], 4); c.set(zl.subarray(zp, zp + len), 8); zp += len;
         dv.setUint32(8 + len, (crc32(c.subarray(4, 8 + len)) ^ -1) >>> 0);
         out.set(c, w); w += c.length;
       }
-      if (zp !== zl.length) throw new Error("PNGの組み立て直しに失敗しました");
+      if (zp !== zl.length) throw new Error("Could not rebuild the PNG");
     }
     prev = r.off + r.len; onProgress(++i / regs.length);
   }

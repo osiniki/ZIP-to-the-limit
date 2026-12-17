@@ -35,7 +35,7 @@ self.onmessage = async (ev) => {
       post({ type: "progress", phase: "restore" });
       const r = await decompressContainer(container, codecs, (p) => post({ type: "progress", ...p }));
       const out = own(r.data);
-      if (!r.verified) throw new Error("復元したデータが元と一致しませんでした。ファイルが壊れている可能性があります");
+      if (!r.verified) throw new Error("The restored data does not match the original. The file may be damaged");
       post({ type: "restored", name: r.name, size: out.length, method: r.method, hash: r.hash, buf: out.buffer }, [out.buffer]);
     }
   } catch (e) {

@@ -20,7 +20,7 @@ export async function loadCodecs(fetchBytes, onStatus = () => {}) {
     (async () => {
       const mod = await WebAssembly.compile(await fetchBytes("brotli.wasm"));
       await brotliInit(mod);
-      codecs.brotli = { c: (u) => brotli.compress(u, { quality: 11 }), d: (u) => brotli.decompress(u) };
+      codecs.brotli = { c: (u, o = {}) => brotli.compress(u, { quality: o.quality || 11 }), d: (u) => brotli.decompress(u) };
     })().catch((e) => (errors.brotli = String(e))),
     (async () => {
       const bytes = await fetchBytes("zstd.wasm");

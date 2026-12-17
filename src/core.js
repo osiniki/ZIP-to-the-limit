@@ -8,16 +8,16 @@ import { unpack, repack } from "./unpack.js";
 const ZLIBS = [pako1, pako2];
 
 export const METHODS = {
-  0: { id: "store", label: "無圧縮" },
-  1: { id: "deflate", label: "Deflate (Zip同等) レベル9" },
-  2: { id: "brotli", label: "Brotli 品質11" },
-  3: { id: "zstd", label: "Zstandard レベル22" },
-  4: { id: "xz", label: "XZ (LZMA2) 最高設定" },
-  5: { id: "ppmd", label: "PPMd 最高設定" },
-  6: { id: "bzip2", label: "BWT (bzip2) 最高設定" },
-  7: { id: "jpeg", label: "JPEG再圧縮 (brunsli)" },
-  8: { id: "zpaq", label: "ZPAQ 文脈混合 最高設定" },
-  9: { id: "blocks", label: "ブロックごとに最適な方式" },
+  0: { id: "store", label: "Store" },
+  1: { id: "deflate", label: "Deflate level 9" },
+  2: { id: "brotli", label: "Brotli quality 11" },
+  3: { id: "zstd", label: "Zstandard level 22" },
+  4: { id: "xz", label: "XZ (LZMA2) max" },
+  5: { id: "ppmd", label: "PPMd max" },
+  6: { id: "bzip2", label: "BWT (bzip2) max" },
+  7: { id: "jpeg", label: "JPEG recompression (brunsli)" },
+  8: { id: "zpaq", label: "ZPAQ context mixing max" },
+  9: { id: "blocks", label: "Best method per block" },
 };
 const MB = 1 << 20;
 // ZPAQ is slow (and as slow to restore), so its strongest setting is kept
@@ -40,7 +40,19 @@ function eq(a, b) {
 // v3: same as v2, plus a preprocessing spec (transform.js) right after sha256
 // v1 (read only): "MNZ" 0x01 | method | flags | u16 nameLen | name | u64 size | sha256 | payload
 function putVarint(arr, n) { while (n >= 128) { arr.push((n % 128) | 128); n = Math.floor(n / 128); } arr.push(n); }
-function getVarint(u8, o) { let n = 0, mul = 1, b; do { b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
+// reading is strict: a damaged or crafted file must not make us read past the end
+function getVarint(u8, o) { let n = 0, mul = 1, b, k = 0; do { if (o >= u8.length || k++ > 7) throw new Error("The file is damaged"); b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
+// codec errors (some are plain strings) become one clear message
+async function dec(codec, p) { try { return await codec.d(p); } catch { throw new Error("The file is damaged"); } }
+const MAX_SIZE = 2 ** 32; // 4 GB, far more than a phone can hold anyway
+// a restored file's name: no folders, no control characters
+export function safeName(n) {
+  const base = String(n || "").split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  return !base || base === "." || base === ".." ? "restored" : base.slice(0, 255);
+}
+function checkSpec(spec, size) {
+  if (![1, 2, 4].includes(spec.s) || spec.c < 1 || spec.c > 64 || spec.off > size) throw new Error("The file is damaged");
+}
 export function packContainer({ method, flags, name, size, hash, payload, spec }) {
   const nb = te.encode(name).subarray(0, 65535);
   const h = [0x4d, 0x4e, 0x5a, spec ? 0x03 : 0x02, method | (flags << 4)];
@@ -57,15 +69,17 @@ export function isContainer(u8) {
   return u8.length > 38 && u8[0] === 0x4d && u8[1] === 0x4e && u8[2] === 0x5a && u8[3] >= 1 && u8[3] <= 3;
 }
 export function unpackContainer(u8) {
-  if (!isContainer(u8)) throw new Error("このアプリで圧縮したファイルではありません");
+  if (!isContainer(u8)) throw new Error("This file was not made by this app");
   if (u8[3] >= 2) {
     const method = u8[4] & 15, flags = u8[4] >> 4;
     let [nl, o] = getVarint(u8, 5);
+    if (nl > 4096 || o + nl > u8.length) throw new Error("The file is damaged");
     const name = td.decode(u8.subarray(o, o + nl)); o += nl;
     let size; [size, o] = getVarint(u8, o);
+    if (size > MAX_SIZE || o + 32 > u8.length) throw new Error("The file is damaged");
     const hash = u8.slice(o, o + 32); o += 32;
     let spec = null;
-    if (u8[3] === 3) [spec, o] = TX.decodeSpec(u8, o);
+    if (u8[3] === 3) { [spec, o] = TX.decodeSpec(u8, o); checkSpec(spec, size); }
     return { method, flags, name, size, hash, spec, payload: u8.subarray(o) };
   }
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -73,7 +87,9 @@ export function unpackContainer(u8) {
   const nl = dv.getUint16(6, true);
   const name = td.decode(u8.subarray(8, 8 + nl));
   let o = 8 + nl;
+  if (o + 40 > u8.length) throw new Error("The file is damaged");
   const size = dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 2 ** 32;
+  if (size > MAX_SIZE) throw new Error("The file is damaged");
   return { method, flags, name, size, hash: u8.slice(o + 8, o + 40), payload: u8.subarray(o + 40) };
 }
 
@@ -82,7 +98,7 @@ export function unpackContainer(u8) {
 // rebuild bit-for-bit; keep restoring them.
 export function zipRestore(t, onProgress = () => {}) {
   const dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
-  if (dv.getUint32(0, true) !== 0x3143505a) throw new Error("Zip復元データが壊れています");
+  if (dv.getUint32(0, true) !== 0x3143505a) throw new Error("The Zip restore data is damaged");
   const n = dv.getUint32(4, true);
   const regs = [];
   let o = 8;
@@ -101,9 +117,9 @@ export function zipRestore(t, onProgress = () => {}) {
     out.set(skel.subarray(sp, sp + gap), w); w += gap; sp += gap;
     const raw = t.subarray(rp, rp + r.rlen); rp += r.rlen;
     const z = ZLIBS[r.level >> 4];
-    if (!z) throw new Error("未対応のZip復元データです");
+    if (!z) throw new Error("Unsupported Zip restore data");
     const c = z.deflateRaw(raw, { level: r.level & 15, windowBits: 15, memLevel: 8 });
-    if (c.length !== r.clen) throw new Error("Zipの再構築に失敗しました");
+    if (c.length !== r.clen) throw new Error("Could not rebuild the Zip");
     out.set(c, w); w += c.length; prev = r.off + r.clen;
     onProgress(++i / regs.length);
   }
@@ -150,7 +166,10 @@ export async function compressBest(file, name, codecs, report = () => {}, mode =
     const est = [];
     for (const inp of inputs) est.push((await codecs.zstd.c(inp.data, { level: 9 })).length + (inp.spec ? 4 : 0));
     const lo = Math.min(...est);
-    strong = inputs.filter((inp, i) => est[i] <= lo * 1.03 && est[i] < inp.data.length * 0.995);
+    // The unpacked form is always kept: its raw data is much larger than the
+    // file, and a quick pass can badly underrate how far the strong methods
+    // take it (long repeats beyond the quick pass's reach).
+    strong = inputs.filter((inp, i) => (est[i] <= lo * 1.03 || inp.kind === "unzip") && est[i] < inp.data.length * 0.995);
   }
   const SLOW = new Set([5, 4, 8, 6, 2, 3]);
   const cands = [];
@@ -168,19 +187,22 @@ export async function compressBest(file, name, codecs, report = () => {}, mode =
     if (m === 7 && !isJpeg) continue; // JPEG only
     if (m === 8 && !zpaqOk) continue;
     if (SLOW.has(m) && !strong.length) continue;
-    if (!codecs[id]) { results.push({ method: m, error: "読み込めませんでした" }); continue; }
+    if (!codecs[id]) { results.push({ method: m, error: "Could not load" }); continue; }
     let bestOfMethod = null, err = null;
     for (const inp of m === 7 ? inputs.slice(0, 1) : SLOW.has(m) ? strong : inputs) {
       report({ phase: "method", method: m, kind: inp.kind, of: (m === 7 ? 1 : SLOW.has(m) ? strong.length : inputs.length) });
       const t0 = Date.now();
       try {
-        const opts = m === 4 ? { filter: inp.kind === "plain" ? filter : null, fast } : m === 8 ? { method: zpaqMethod(inp.data.length) } : {};
+        // flash: lighter Brotli and Zstandard settings for inputs over 2 MB
+        const big = fast && inp.data.length > 2 * MB;
+        const opts = m === 4 ? { filter: inp.kind === "plain" ? filter : null, fast } : m === 8 ? { method: zpaqMethod(inp.data.length) }
+          : m === 2 ? { quality: big ? 9 : 11 } : m === 3 && big ? { level: 19 } : {};
         const payload = await codecs[id].c(inp.data, opts);
         const c = { method: m, inp, payload, ms: Date.now() - t0, size: finalSize(inp, m, payload) };
-        cands.push(c);
-        if (!bestOfMethod || c.size < bestOfMethod.size) bestOfMethod = c;
+        if (!bestOfMethod || c.size < bestOfMethod.size) bestOfMethod = c; // only one result per method is kept (memory)
       } catch (e) { err = String((e && e.message) || e); }
     }
+    if (bestOfMethod) cands.push(bestOfMethod);
     results.push(bestOfMethod ? strip(bestOfMethod) : { method: m, error: err });
     report({ phase: "methodDone", result: results[results.length - 1] });
   }
@@ -216,7 +238,7 @@ export async function compressBest(file, name, codecs, report = () => {}, mode =
       }
     } catch (e) { /* try next */ }
   }
-  throw new Error("どの方式でも元に戻ることを確認できませんでした");
+  throw new Error("No method could be verified to restore the file");
 }
 
 // ---------- block splitting ----------
@@ -283,22 +305,29 @@ async function compressBlocks(data, segs, codecs, onProgress) {
   return out;
 }
 async function decompressBlocks(u8, codecs) {
-  if (u8[0] !== 0x42 || u8[1] !== 0x4c || u8[2] !== 0x4b || u8[3] !== 0x31) throw new Error("ブロックのデータが壊れています");
+  if (u8[0] !== 0x42 || u8[1] !== 0x4c || u8[2] !== 0x4b || u8[3] !== 0x31) throw new Error("The block data is damaged");
   let [n, o] = getVarint(u8, 4);
+  if (n > 1e6) throw new Error("The block data is damaged");
   const hd = [];
   for (let k = 0; k < n; k++) {
     const b = u8[o++]; let spec = null;
     if (b & 16) [spec, o] = TX.decodeSpec(u8, o);
     let rl, cl; [rl, o] = getVarint(u8, o); [cl, o] = getVarint(u8, o);
+    if (spec) checkSpec(spec, rl);
+    if ((b & 15) > 8 || (b & 15) === 7) throw new Error("The block data is damaged");
     hd.push({ method: b & 15, spec, rl, cl });
   }
-  const out = new Uint8Array(hd.reduce((s, x) => s + x.rl, 0));
+  const total = hd.reduce((s, x) => s + x.rl, 0);
+  if (total > MAX_SIZE || o + hd.reduce((s, x) => s + x.cl, 0) > u8.length) throw new Error("The block data is damaged");
+  const out = new Uint8Array(total);
   let w = 0;
   for (const x of hd) {
     const p = u8.subarray(o, o + x.cl); o += x.cl;
-    let d = x.method === 0 ? p : await codecs[METHODS[x.method].id].d(p);
+    const codec = x.method === 0 ? null : codecs[METHODS[x.method].id];
+    if (x.method !== 0 && !codec) throw new Error("Could not load " + METHODS[x.method].label);
+    let d = x.method === 0 ? p : await dec(codec, p);
     if (x.spec) d = TX.inverse(d, x.spec);
-    if (d.length !== x.rl) throw new Error("ブロックの長さが合いません");
+    if (d.length !== x.rl) throw new Error("A block has the wrong length");
     out.set(d, w); w += d.length;
   }
   return out;
@@ -359,22 +388,22 @@ const strip = (r) => ({ method: r.method, size: r.size, ms: r.ms, blocks: r.bloc
 export async function decompressContainer(u8, codecs, report = () => {}) {
   const c = unpackContainer(u8);
   const meta = METHODS[c.method];
-  if (!meta) throw new Error("未対応の圧縮方式です");
+  if (!meta) throw new Error("Unsupported compression method");
   let data;
   if (c.method === 0) data = c.payload;
   else if (c.method === 9) data = await decompressBlocks(c.payload, codecs);
   else {
-    if (!codecs[meta.id]) throw new Error(meta.label + " を読み込めませんでした");
-    data = await codecs[meta.id].d(c.payload);
+    if (!codecs[meta.id]) throw new Error("Could not load " + meta.label);
+    data = await dec(codecs[meta.id], c.payload);
   }
   if (c.spec) data = TX.inverse(data, c.spec);
   if (c.flags & 2) {
-    if (!codecs.preflate) throw new Error("元に戻す部品（preflate）を読み込めませんでした");
-    data = repack(data, codecs.preflate, (p) => report({ phase: "zipRestore", progress: p }), codecs.jpeg);
+    if (!codecs.preflate) throw new Error("Could not load preflate");
+    data = repack(data, codecs.preflate, (p) => report({ phase: "zipRestore", progress: p }), codecs.jpeg, c.flags & 1 ? 0 : c.size);
   }
   if (c.flags & 1) data = zipRestore(data, (p) => report({ phase: "zipRestore", progress: p }));
   const h = await sha256(data);
-  return { name: c.name, data, method: c.method, verified: data.length === c.size && eq(h, c.hash), hash: hex(c.hash) };
+  return { name: safeName(c.name), data, method: c.method, verified: data.length === c.size && eq(h, c.hash), hash: hex(c.hash) };
 }
 
 // ---------- download wrapper (stored zip, valid everywhere) ----------
@@ -397,9 +426,12 @@ export function readUpload(u8) {
   if (isContainer(u8)) return u8;
   if (u8[0] === 0x50 && u8[1] === 0x4b) {
     let files;
-    try { files = fflate.unzipSync(u8, { filter: (f) => /\.minz$/i.test(f.name) }); } catch { files = null; }
+    // only the first .minz inside, and only if its stated size is sane
+    let taken = false;
+    const pick = (f) => { if (taken || !/\.minz$/i.test(f.name) || f.originalSize > MAX_SIZE || (f.compression !== 0 && f.compression !== 8)) return false; return (taken = true); };
+    try { files = fflate.unzipSync(u8, { filter: pick }); } catch { files = null; }
     const k = files && Object.keys(files)[0];
     if (k && isContainer(files[k])) return files[k];
   }
-  throw new Error("このアプリで圧縮したファイル（.minz または .minz.zip）を選んでください");
+  throw new Error("Choose a file made by this app (.minz or .minz.zip)");
 }

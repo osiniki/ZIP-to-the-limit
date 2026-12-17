@@ -8,12 +8,12 @@ export function make7z(factory) {
     let code = 0;
     try { sz.callMain(args); } catch (e) { if (e && typeof e.status === "number") code = e.status; else throw e; }
     try { return sz.FS.readFile(outName); }
-    catch { throw new Error("7-Zipの処理に失敗しました" + (code ? "（" + code + "）" : "")); }
+    catch { throw new Error("7-Zip failed" + (code ? " (" + code + ")" : "")); }
   }
   return {
     xz: {
       // no integrity check inside xz (the container keeps SHA-256);
-      // literal-context variants for inputs up to 8MB, keep the smallest
+      // literal-context variants for inputs up to 4MB (one setting in flash), keep the smallest
       // opts.filter: branch-call filter for executables (BCJ, ARM64, ...)
       c: async (u, opts = {}) => {
         const d = pow2(u.length, MB, 32 * MB) / MB;
@@ -36,7 +36,7 @@ export function make7z(factory) {
     ppmd: {
       // PPMd is fast, so try a few model orders and keep the smallest
       c: async (u) => {
-        const mem = pow2(u.length * 6, 32 * MB, 192 * MB) / MB;
+        const mem = pow2(u.length * 6, 32 * MB, 128 * MB) / MB; // at most 128 MB (phones)
         let best = null;
         for (const o of [6, 10, 16, 24]) {
           const r = await run(["a", "-t7z", `-m0=PPMd:mem=${mem}m:o=${o}`, "-mhc=off", "-mtm=off", "-mtc=off", "-mta=off", "-mtr=off", "/o.7z", "/d"], "/d", u, "/o.7z");
