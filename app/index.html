@@ -43,6 +43,14 @@ button:disabled{opacity:.5}
 .how{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));margin-top:8px}
 .how div{border-top:2px solid var(--line);padding-top:10px}
 .how b{display:block;margin-bottom:4px}
+.mode{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:22px 0 0}
+.mode label{display:block;border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;background:var(--panel)}
+.mode input{position:absolute;opacity:0;pointer-events:none}
+.mode label:has(input:checked){border-color:var(--rose);box-shadow:0 0 0 1px var(--rose)}
+.mode label:has(input:focus-visible){outline:3px solid #fff;outline-offset:3px}
+.mode b{display:block}
+.mode span{color:var(--soft);font-size:14px;line-height:1.4}
+.bar .ms{color:var(--dusk);font-size:12px}
 details{margin-top:24px;color:var(--soft)}
 summary{cursor:pointer;color:var(--ink);font-weight:600;min-height:44px;display:flex;align-items:center}
 .hidden{display:none!important}
@@ -55,6 +63,10 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   <h1>限界まで圧縮</h1>
   <p class="lead">いくつもの圧縮方式を最高設定で全部試して、いちばん小さくなったものを残します。元に戻すと、元のファイルと1バイトも違わないことを確かめます。ファイルはこの端末の中だけで処理され、どこにも送られません。</p>
 
+  <div class="mode" role="radiogroup" aria-label="圧縮のしかた">
+    <label><input type="radio" name="mode" value="max" checked><b>最強</b><span>いちばん小さくします。数分かかることがあり、元に戻すのも時間がかかります。</span></label>
+    <label><input type="radio" name="mode" value="fast"><b>速い</b><span>少し大きめでも、圧縮も元に戻すのもすぐ終わります。</span></label>
+  </div>
   <label class="drop" id="drop" tabindex="0">
     <svg viewBox="0 0 220 120" aria-hidden="true">
       <rect x="6" y="14" width="78" height="92" rx="8" fill="#8f7aa8"/>
@@ -75,6 +87,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
     <h2 id="workTitle">圧縮しています</h2>
     <p class="muted" id="workNote"></p>
     <div class="bars" id="bars"></div>
+    <div class="row" id="stopRow" style="margin-top:14px"><button id="stop" class="ghost">止める</button></div>
   </section>
 
   <section id="result" class="card hidden" aria-live="polite">
@@ -84,6 +97,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
     <p id="resNote" class="muted"></p>
     <div class="row">
       <button id="save">保存する</button>
+      <button id="fastAgain" class="ghost hidden">速いでやり直す</button>
       <button id="again" class="ghost">別のファイル</button>
     </div>
     <p id="saveMsg" class="muted" style="margin-top:12px"></p>
@@ -103,7 +117,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   <details>
     <summary>縮まないファイルについて</summary>
     <p>JPEGは約2割小さくなりますが、HEICの写真、動画、MP3などの音楽、7zやRARなどは、すでに中の無駄が取り除かれているので、ほとんど小さくなりません。どんな方法でも、何度かけても同じです。その場合はそう表示します。</p>
-    <p>ZPAQ（文脈混合）が選ばれたファイルは、元に戻すときも圧縮と同じくらい時間がかかります。</p>
+    <p>「最強」でZPAQ（文脈混合）が選ばれたファイルは、元に戻すときも圧縮と同じくらい時間がかかります。急ぐときは「速い」を選ぶか、途中で「止める」を押してください。「速い」はZPAQとブロック分割を使わないので、元に戻すのは一瞬です。</p>
     <p>とても大きなファイル（数百MB以上）は、iPhoneのメモリが足りずに止まることがあります。</p>
   </details>
 </main>
@@ -117,10 +131,14 @@ const KIND = { plain: "（そのまま）", unzip: "（中身をほどいた版�
 let plan = ORDER.slice(0, 8);
 const OK_EXT = "gif png jpg jpeg webp mp4 webm mov txt json md docx pptx epub csv ttf html svg pdf xlsx zip fig ics mp3 m4a tif tiff otf woff2 psd ai sketch step stp stl".split(" ");
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : n < 1073741824 ? (n/1048576).toFixed(2) + " MB" : (n/1073741824).toFixed(2) + " GB";
+const secs = (ms) => ms < 1000 ? (ms / 1000).toFixed(1) + "秒" : Math.round(ms / 1000) + "秒";
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 let pendingName = "", worker = null, readyP = null, out = null, original = 0, timer = 0, t0 = 0;
-let downloads = null;
+let downloads = null, lastJob = null, finalMs = 0;
+const getMode = () => (document.querySelector('input[name="mode"]:checked') || {}).value || "max";
+try { const saved = localStorage.getItem("fp-mode"); if (saved === "fast") document.querySelector('input[name="mode"][value="fast"]').checked = true; } catch {}
+document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", () => { try { localStorage.setItem("fp-mode", getMode()); } catch {} }));
 window.claude?.use?.("downloads").then((d) => { downloads = d; }).catch(() => {});
 
 function startWorker() {
@@ -152,7 +170,7 @@ function rows(results, running) {
     const w = r.size ? Math.max(1, r.size / max * 100) : 0;
     const win = !running && best && r.method === best.method;
     const sz = r.error ? "使えません" : r.size ? fmt(r.size) : r.method === running ? "実行中…" : "待機中";
-    return `<div class="bar${win ? " win" : ""}${r.method === running ? " run" : ""}"><span class="nm">${r.method === 0 ? "元のサイズ" : NAMES[r.method]}</span><span class="track"><span class="fill" style="width:${w}%"></span></span><span class="sz">${esc(sz)}</span></div>`;
+    return `<div class="bar${win ? " win" : ""}${r.method === running ? " run" : ""}"><span class="nm">${r.method === 0 ? "元のサイズ" : NAMES[r.method]}</span><span class="track"><span class="fill" style="width:${w}%"></span></span><span class="sz">${esc(sz)}${r.size && r.ms != null && r.method !== 0 ? ` <span class="ms">${secs(r.ms)}</span>` : ""}</span></div>`;
   }).join("");
 }
 
@@ -165,7 +183,7 @@ function onMsg(m) {
     else if (m.phase === "pick") { $("workNote").textContent = "どの形で圧縮するか見比べています…"; }
     else if (m.phase === "plan") { plan = m.methods; rows(liveResults, null); }
     else if (m.phase === "blocks") { running = 9; if (!plan.includes(9)) plan = plan.concat(9); $("workNote").textContent = `${m.count}個の部分に分けて、それぞれ最適な方式を探しています… ` + Math.round((m.progress || 0) * 100) + "%"; rows(liveResults, 9); }
-    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中" + (m.of > 1 ? KIND[m.kind] || "" : "") + (m.method === 8 ? "（時間がかかります）" : ""); rows(liveResults, running); }
+    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中" + (m.of > 1 ? KIND[m.kind] || "" : "") + (m.method === 8 ? "（時間がかかります。待てないときは「止める」を押してください）" : ""); rows(liveResults, running); }
     else if (m.phase === "methodDone") { liveResults.push(m.result); running = null; rows(liveResults, null); }
     else if (m.phase === "verify") { $("workNote").textContent = "元に戻せるか確かめています…"; }
     else if (m.phase === "restore" || m.phase === "zipRestore") { $("workNote").textContent = m.phase === "zipRestore" ? "圧縮済みだった部分を組み立て直しています… " + Math.round((m.progress || 0) * 100) + "%" : "元に戻しています…"; }
@@ -180,11 +198,13 @@ function begin(title) {
   $("workTitle").textContent = title;
   $("bars").innerHTML = "";
   $("saveMsg").textContent = "";
+  $("stopRow").classList.remove("hidden"); $("stop").disabled = false;
+  $("fastAgain").classList.add("hidden");
   t0 = Date.now();
   clearInterval(timer);
   timer = setInterval(() => { $("workTitle").textContent = title + "（" + Math.round((Date.now() - t0) / 1000) + "秒）"; }, 1000);
 }
-function end() { clearInterval(timer); $("work").classList.add("hidden"); $("result").classList.remove("hidden"); $("save").disabled = false; }
+function end() { finalMs = Date.now() - t0; clearInterval(timer); $("stopRow").classList.add("hidden"); $("work").classList.add("hidden"); $("result").classList.remove("hidden"); $("save").disabled = false; }
 function fail(msg) {
   end();
   out = null;
@@ -193,6 +213,7 @@ function fail(msg) {
   $("resCheck").innerHTML = `<span class="warn">${esc(msg)}</span>`;
   $("resNote").textContent = "";
   $("save").classList.add("hidden");
+  if (lastJob && !lastJob.restore && lastJob.mode === "max") $("fastAgain").classList.remove("hidden");
 }
 
 function showCompressed(m) {
@@ -225,6 +246,7 @@ function showCompressed(m) {
   if (m.best.method === 9) note.push(`ファイルを中身の種類ごとに ${m.best.blocks} 個に分けて、それぞれいちばん縮む方式で圧縮しました。`);
   if (m.best.method === 8 || m.best.method === 9) note.push("ZPAQで圧縮したファイルは、元に戻すときも同じくらい時間がかかります。");
   if (saved <= 0.03) note.push("写真・動画・音楽・圧縮済みのファイルは、中の無駄がもう取り除かれているので、どの方式でもほとんど縮みません。保存しても容量はほぼ同じです。");
+  note.push(`かかった時間：${secs(finalMs)}（${m.mode === "fast" ? "速い" : "最強"}）。`);
   note.push("保存されるのは .minz.zip です。元に戻すときは、このページでそのファイル（または中の .minz）を選んでください。");
   $("resNote").textContent = note.join(" ");
   rows(m.results, null);
@@ -242,7 +264,7 @@ function showRestored(m) {
   $("resLabel").textContent = "元に戻しました";
   $("resBig").innerHTML = `<em>${esc(m.name)}</em>`;
   $("resCheck").innerHTML = `<span class="ok">元のファイルと完全に一致</span>　${fmt(m.size)}`;
-  $("resNote").textContent = direct ? "" : "この種類のファイルはここから直接保存できないため、同じ名前のZipに入れて保存します。開くと元のファイルが出てきます。";
+  $("resNote").textContent = `かかった時間：${secs(finalMs)}。` + (direct ? "" : "この種類のファイルはここから直接保存できないため、同じ名前のZipに入れて保存します。開くと元のファイルが出てきます。");
 }
 
 async function save() {
@@ -294,7 +316,9 @@ async function handle(list) {
     if (!restore && errors && Object.keys(errors).length) $("workNote").textContent = "一部の方式が読み込めなかったので、使える方式だけで試します";
   } catch (e) { fail(e.message); return; }
   pendingName = file.name;
-  worker.postMessage(restore ? { type: "decompress", buf } : { type: "compress", name: file.name, buf }, [buf]);
+  const mode = getMode();
+  lastJob = { files, restore, mode };
+  worker.postMessage(restore ? { type: "decompress", buf } : { type: "compress", name: file.name, buf, mode }, [buf]);
 }
 
 async function handleMany(files) {
@@ -306,7 +330,9 @@ async function handleMany(files) {
   rows([], null);
   try { await startWorker(); } catch (e) { fail(e.message); return; }
   pendingName = `まとめ（${files.length}個）.zip`;
-  worker.postMessage({ type: "compress", name: pendingName, files: files.map((f, i) => ({ name: f.name, buf: bufs[i] })) }, bufs);
+  const mode = getMode();
+  lastJob = { files, restore: false, mode };
+  worker.postMessage({ type: "compress", mode, name: pendingName, files: files.map((f, i) => ({ name: f.name, buf: bufs[i] })) }, bufs);
 }
 
 $("file").addEventListener("change", (e) => { handle(e.target.files); e.target.value = ""; });
@@ -316,6 +342,18 @@ drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.ad
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handle(e.dataTransfer.files); });
 $("save").addEventListener("click", save);
+$("stop").addEventListener("click", () => {
+  if (worker) worker.terminate();
+  worker = null; readyP = null;
+  fail(lastJob && lastJob.restore ? "元に戻すのを途中で止めました。もう一度選べば最初からやり直します。" : "圧縮を途中で止めました。ファイルはそのままです。");
+  $("resLabel").textContent = "止めました";
+});
+$("fastAgain").addEventListener("click", () => {
+  if (!lastJob) return;
+  document.querySelector('input[name="mode"][value="fast"]').checked = true;
+  try { localStorage.setItem("fp-mode", "fast"); } catch {}
+  handle(lastJob.files);
+});
 $("again").addEventListener("click", () => { $("result").classList.add("hidden"); $("work").classList.add("hidden"); $("file").click(); });
 }
 </script>

@@ -18,7 +18,7 @@ export function make7z(factory) {
       c: async (u, opts = {}) => {
         const d = pow2(u.length, MB, 32 * MB) / MB;
         const f = opts.filter ? [`-mf=${opts.filter}`] : []; // dictionary never bigger than needed, max 32MB (memory on phones)
-        const variants = u.length <= 4 * MB ? ["lc=3:lp=0:pb=2", "lc=4:lp=0:pb=0", "lc=1:lp=1:pb=1"] : ["lc=3:lp=0:pb=2"];
+        const variants = u.length <= 4 * MB && !opts.fast ? ["lc=3:lp=0:pb=2", "lc=4:lp=0:pb=0", "lc=1:lp=1:pb=1"] : ["lc=3:lp=0:pb=2"];
         let best = null;
         for (const v of variants) {
           const r = await run(["a", "-txz", "-mx9", "-mcrc=0", ...f, `-m0=LZMA2:d=${d}m:fb=273:mc=1000000:${v}`, "-mmt=1", "/o.xz", "/d"], "/d", u, "/o.xz");

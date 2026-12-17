@@ -9,7 +9,7 @@ let bad = 0;
 for (const f of process.argv.slice(2)) {
   const data = new Uint8Array(fs.readFileSync(f)); const name = f.split("/").pop();
   const t0 = Date.now();
-  const r = await compressBest(data, name, codecs);
+  const r = await compressBest(data, name, codecs, () => {}, process.env.MODE || "max");
   const saved = storedZip(name + ".minz", r.container);
   const t1 = Date.now();
   const back = await decompressContainer(readUpload(saved), codecs);

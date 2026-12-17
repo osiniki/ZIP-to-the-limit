@@ -117,7 +117,9 @@ export function zipRestore(t, onProgress = () => {}) {
 // (Zip, gzip, PNG, PDF ...) could be unpacked, on the unpacked form too; for
 // numeric data, also on the best preprocessed form. Candidates are ranked by
 // the size of the file that is actually saved (container + .minz.zip wrapper).
-export async function compressBest(file, name, codecs, report = () => {}) {
+export async function compressBest(file, name, codecs, report = () => {}, mode = "max") {
+  // mode "fast": no ZPAQ and no block splitting, one XZ setting. Restoring is fast too.
+  const fast = mode === "fast";
   const hash = await sha256(file);
   const inputs = [{ data: file, flags: 0, spec: null, kind: "plain" }];
   let zipInfo = null, txInfo = null;
@@ -159,7 +161,7 @@ export async function compressBest(file, name, codecs, report = () => {}) {
     // a JPEG that brunsli can take needs nothing slower
     try { const b = await codecs.jpeg.c(file); if (b.length < file.length * 0.97) strong = []; } catch { /* not a supported JPEG */ }
   }
-  const zpaqOk = strong.length && zpaqMethod(Math.max(...strong.map((i) => i.data.length)));
+  const zpaqOk = !fast && strong.length && zpaqMethod(Math.max(...strong.map((i) => i.data.length)));
   report({ phase: "plan", methods: [7, 1, 6, 5, 4, 3, 2, 8].filter((m) => (m !== 7 || isJpeg) && (m !== 8 || zpaqOk) && (!SLOW.has(m) || strong.length)) });
   for (const m of [7, 1, 6, 5, 4, 3, 2, 8]) {
     const id = METHODS[m].id;
@@ -172,7 +174,7 @@ export async function compressBest(file, name, codecs, report = () => {}) {
       report({ phase: "method", method: m, kind: inp.kind, of: (m === 7 ? 1 : SLOW.has(m) ? strong.length : inputs.length) });
       const t0 = Date.now();
       try {
-        const opts = m === 4 && inp.kind === "plain" && filter ? { filter } : m === 8 ? { method: zpaqMethod(inp.data.length) } : {};
+        const opts = m === 4 ? { filter: inp.kind === "plain" ? filter : null, fast } : m === 8 ? { method: zpaqMethod(inp.data.length) } : {};
         const payload = await codecs[id].c(inp.data, opts);
         const c = { method: m, inp, payload, ms: Date.now() - t0, size: finalSize(inp, m, payload) };
         cands.push(c);
@@ -186,7 +188,7 @@ export async function compressBest(file, name, codecs, report = () => {}) {
   // block splitting: parts of different kinds (text, numbers, already
   // compressed) each get their own best method
   const top = cands[0];
-  if (top && top.method !== 0) {
+  if (top && top.method !== 0 && !fast) {
     const segs = segment(top.inp.data);
     if (segs.length > 1) {
       report({ phase: "blocks", count: segs.length });
