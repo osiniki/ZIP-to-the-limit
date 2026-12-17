@@ -14,7 +14,6 @@ export const METHODS = {
   5: { id: "ppmd", label: "PPMd 最高設定" },
 };
 const te = new TextEncoder(), td = new TextDecoder();
-const MAGIC = [0x4d, 0x4e, 0x5a, 0x01]; // "MNZ" v1
 
 export async function sha256(u8) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
@@ -27,34 +26,40 @@ function eq(a, b) {
 }
 
 // ---------- container ----------
+// v2: "MNZ" 0x02 | method | flags<<4 | varint nameLen | name | varint size | sha256(32) | payload
+// v1 (read only): "MNZ" 0x01 | method | flags | u16 nameLen | name | u64 size | sha256 | payload
+function putVarint(arr, n) { while (n >= 128) { arr.push((n % 128) | 128); n = Math.floor(n / 128); } arr.push(n); }
+function getVarint(u8, o) { let n = 0, mul = 1, b; do { b = u8[o++]; n += (b & 127) * mul; mul *= 128; } while (b & 128); return [n, o]; }
 export function packContainer({ method, flags, name, size, hash, payload }) {
   const nb = te.encode(name).subarray(0, 65535);
-  const head = new Uint8Array(4 + 1 + 1 + 2 + nb.length + 8 + 32);
-  const dv = new DataView(head.buffer);
-  head.set(MAGIC, 0);
-  head[4] = method; head[5] = flags;
-  dv.setUint16(6, nb.length, true);
-  head.set(nb, 8);
-  let o = 8 + nb.length;
-  dv.setUint32(o, size % 2 ** 32, true); dv.setUint32(o + 4, Math.floor(size / 2 ** 32), true);
-  head.set(hash, o + 8);
-  const out = new Uint8Array(head.length + payload.length);
-  out.set(head, 0); out.set(payload, head.length);
+  const h = [0x4d, 0x4e, 0x5a, 0x02, method | (flags << 4)];
+  putVarint(h, nb.length);
+  const h2 = []; putVarint(h2, size);
+  const out = new Uint8Array(h.length + nb.length + h2.length + 32 + payload.length);
+  let o = 0;
+  out.set(h, o); o += h.length; out.set(nb, o); o += nb.length; out.set(h2, o); o += h2.length;
+  out.set(hash, o); o += 32; out.set(payload, o);
   return out;
 }
 export function isContainer(u8) {
-  return u8.length > 48 && MAGIC.every((b, i) => u8[i] === b);
+  return u8.length > 38 && u8[0] === 0x4d && u8[1] === 0x4e && u8[2] === 0x5a && (u8[3] === 1 || u8[3] === 2);
 }
 export function unpackContainer(u8) {
   if (!isContainer(u8)) throw new Error("このアプリで圧縮したファイルではありません");
+  if (u8[3] === 2) {
+    const method = u8[4] & 15, flags = u8[4] >> 4;
+    let [nl, o] = getVarint(u8, 5);
+    const name = td.decode(u8.subarray(o, o + nl)); o += nl;
+    let size; [size, o] = getVarint(u8, o);
+    return { method, flags, name, size, hash: u8.slice(o, o + 32), payload: u8.subarray(o + 32) };
+  }
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const method = u8[4], flags = u8[5];
   const nl = dv.getUint16(6, true);
   const name = td.decode(u8.subarray(8, 8 + nl));
   let o = 8 + nl;
   const size = dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 2 ** 32;
-  const hash = u8.slice(o + 8, o + 40);
-  return { method, flags, name, size, hash, payload: u8.subarray(o + 40) };
+  return { method, flags, name, size, hash: u8.slice(o + 8, o + 40), payload: u8.subarray(o + 40) };
 }
 
 // ---------- zip precomp ----------
@@ -178,48 +183,62 @@ export function zipRestore(t, onProgress = () => {}) {
 
 // ---------- best-of ----------
 // codecs: { [id]: { c(u8)=>u8|Promise, d(u8)=>u8|Promise } }
+// Every method is tried on the original bytes and, for a zip whose Deflate
+// streams could be unpacked, on the unpacked form too. Candidates are ranked by
+// the size of the file that is actually saved (container + .minz.zip wrapper).
 export async function compressBest(file, name, codecs, report = () => {}) {
   const hash = await sha256(file);
-  let input = file, flags = 0, zipInfo = null;
+  const inputs = [{ data: file, flags: 0 }];
+  let zipInfo = null;
   if (file.length > 4 && file[0] === 0x50 && file[1] === 0x4b) {
     report({ phase: "zip", progress: 0 });
     const z = zipTransform(file, (p) => report({ phase: "zip", progress: p }));
     if (z) {
       zipInfo = { entries: z.entries, regions: z.regions };
-      if (z.data) { input = z.data; flags |= 1; }
+      if (z.data) inputs.push({ data: z.data, flags: 1 });
     }
   }
-  const results = [{ method: 0, size: input.length, payload: input, ms: 0 }];
+  const overhead = storedZip(name + ".minz", new Uint8Array(0)).length;
+  const finalSize = (flags, method, payload) =>
+    packContainer({ method, flags, name, size: file.length, hash, payload: new Uint8Array(0) }).length + payload.length + overhead;
+  const cands = [];
+  for (const inp of inputs) cands.push({ method: 0, flags: inp.flags, payload: inp.data, ms: 0, size: finalSize(inp.flags, 0, inp.data) });
+  const results = [];
   for (const m of [1, 5, 4, 3, 2]) {
     const id = METHODS[m].id;
     if (!codecs[id]) { results.push({ method: m, error: "読み込めませんでした" }); continue; }
-    report({ phase: "method", method: m });
-    const t0 = Date.now();
-    try {
-      const payload = await codecs[id].c(input);
-      results.push({ method: m, size: payload.length, payload, ms: Date.now() - t0 });
-    } catch (e) {
-      results.push({ method: m, error: String(e && e.message || e) });
+    let bestOfMethod = null, err = null;
+    for (const inp of inputs) {
+      report({ phase: "method", method: m, unpacked: !!inp.flags, of: inputs.length });
+      const t0 = Date.now();
+      try {
+        const payload = await codecs[id].c(inp.data);
+        const c = { method: m, flags: inp.flags, payload, ms: Date.now() - t0, size: finalSize(inp.flags, m, payload) };
+        cands.push(c);
+        if (!bestOfMethod || c.size < bestOfMethod.size) bestOfMethod = c;
+      } catch (e) { err = String((e && e.message) || e); }
     }
-    report({ phase: "methodDone", result: strip(results[results.length - 1]) });
+    results.push(bestOfMethod ? strip(bestOfMethod) : { method: m, error: err });
+    report({ phase: "methodDone", result: results[results.length - 1] });
   }
-  const ok = results.filter((r) => r.payload);
-  ok.sort((a, b) => a.size - b.size);
+  cands.sort((a, b) => a.size - b.size || a.flags - b.flags);
   // verify the winner (and fall back to the next one if it fails)
-  for (const best of ok) {
+  for (const best of cands) {
     report({ phase: "verify", method: best.method });
-    const container = packContainer({ method: best.method, flags, name, size: file.length, hash, payload: best.payload });
+    const container = packContainer({ method: best.method, flags: best.flags, name, size: file.length, hash, payload: best.payload });
     try {
       const back = await decompressContainer(container, codecs);
       if (back.verified) {
-        return { container, best: strip(best), results: results.map(strip), zipInfo, transformedSize: input.length, flags };
+        const unpackedBest = cands.filter((c) => c.flags === 1)[0];
+        const plainBest = cands.filter((c) => c.flags === 0)[0];
+        return { container, best: strip(best), results, zipInfo, flags: best.flags,
+          compare: inputs.length > 1 ? { unpacked: unpackedBest && unpackedBest.size, plain: plainBest && plainBest.size } : null };
       }
     } catch (e) { /* try next */ }
-    best.error = "検証で不一致"; 
   }
   throw new Error("どの方式でも元に戻ることを確認できませんでした");
 }
-const strip = (r) => ({ method: r.method, size: r.size, ms: r.ms, error: r.error });
+const strip = (r) => ({ method: r.method, size: r.size, ms: r.ms, flags: r.flags, error: r.error });
 
 export async function decompressContainer(u8, codecs, report = () => {}) {
   const c = unpackContainer(u8);

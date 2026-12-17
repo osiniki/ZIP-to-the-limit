@@ -92,8 +92,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   <section class="card">
     <h2>しくみ</h2>
     <div class="how">
-      <div><b>全部試す</b>Deflate、Brotli、Zstandard、XZ、PPMdを最高設定でかけ、いちばん小さいものを選びます。文章やデータは大きく縮みます。</div>
-      <div><b>Zipは中身から</b>Zipの中の圧縮を一度ほどき、全部まとめて強い方式で圧縮し直します。元に戻すときは元のZipをそっくり作り直します。</div>
+      <div><b>全部試す</b>Deflate、Brotli、Zstandard、XZ、PPMdを最高設定でかけ、保存されるファイルの大きさでいちばん小さいものを選びます。文章やデータは大きく縮みます。</div>
+      <div><b>Zipは中身から</b>Zipの中の圧縮を一度ほどいた版と、Zipのままの版の両方を試し、小さいほうを残します。元に戻すときは元のZipをそっくり作り直します。</div>
       <div><b>必ず確かめる</b>保存の前に一度元に戻し、指紋（SHA-256）が元と一致したものだけを保存します。</div>
     </div>
   </section>
@@ -156,7 +156,7 @@ let liveResults = [], running = null;
 function onMsg(m) {
   if (m.type === "progress") {
     if (m.phase === "zip") { $("workNote").textContent = "Zipの中身を調べています… " + Math.round((m.progress || 0) * 100) + "%"; }
-    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中"; rows(liveResults, running); }
+    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中" + (m.of > 1 ? (m.unpacked ? "（Zipをほどいた版）" : "（Zipのまま）") : ""); rows(liveResults, running); }
     else if (m.phase === "methodDone") { liveResults.push(m.result); running = null; rows(liveResults, null); }
     else if (m.phase === "verify") { $("workNote").textContent = "元に戻せるか確かめています…"; }
     else if (m.phase === "restore" || m.phase === "zipRestore") { $("workNote").textContent = m.phase === "zipRestore" ? "元のZipを組み立て直しています… " + Math.round((m.progress || 0) * 100) + "%" : "元に戻しています…"; }
@@ -202,7 +202,12 @@ function showCompressed(m) {
   }
   let note = [];
   if (m.zipInfo) {
-    if (m.zipInfo.regions) note.push(`Zipの中の ${m.zipInfo.regions}/${m.zipInfo.entries} 個のファイルをほどいてまとめ直しました。元に戻すと、元のZipが1バイトも違わず作り直されます。`);
+    if (m.zipInfo.regions && m.compare) {
+      const u = m.compare.unpacked, pl = m.compare.plain;
+      note.push(m.flags & 1
+        ? `Zipの中の ${m.zipInfo.regions}/${m.zipInfo.entries} 個のファイルをほどいてまとめ直しました（ほどいた版 ${fmt(u)}、Zipのまま ${fmt(pl)}）。元に戻すと、元のZipが1バイトも違わず作り直されます。`
+        : `Zipの中身をほどいた版（${fmt(u)}）より、Zipのまま圧縮したほう（${fmt(pl)}）が小さかったので、そちらを選びました。`);
+    }
     else note.push("このZipは、作ったアプリの圧縮の仕方を再現できなかったため、中身をほどかずにそのまま圧縮しました。");
   }
   if (saved <= 0.03) note.push("写真・動画・音楽・圧縮済みのファイルは、中の無駄がもう取り除かれているので、どの方式でもほとんど縮みません。保存しても容量はほぼ同じです。");

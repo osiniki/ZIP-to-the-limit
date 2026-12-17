@@ -27,7 +27,7 @@ self.onmessage = async (ev) => {
       const r = await compressBest(data, m.name, codecs, (p) => post({ type: "progress", ...p }));
       const wrapped = own(storedZip(m.name + ".minz", r.container));
       post({ type: "compressed", size: data.length, containerSize: r.container.length, wrappedSize: wrapped.length,
-        best: r.best, results: r.results, zipInfo: r.zipInfo, flags: r.flags, transformedSize: r.transformedSize,
+        best: r.best, results: r.results, zipInfo: r.zipInfo, flags: r.flags, compare: r.compare,
         buf: wrapped.buffer }, [wrapped.buffer]);
     } else if (m.type === "decompress") {
       const container = readUpload(new Uint8Array(m.buf));

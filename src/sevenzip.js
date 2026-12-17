@@ -12,9 +12,17 @@ export function make7z(factory) {
   }
   return {
     xz: {
-      c: (u) => {
+      // no integrity check inside xz (the container keeps SHA-256);
+      // literal-context variants for inputs up to 8MB, keep the smallest
+      c: async (u) => {
         const d = pow2(u.length, MB, 32 * MB) / MB; // dictionary never bigger than needed, max 32MB (memory on phones)
-        return run(["a", "-txz", "-mx9", `-m0=LZMA2:d=${d}m:fb=273:mc=1000000`, "-mmt=1", "/o.xz", "/d"], "/d", u, "/o.xz");
+        const variants = u.length <= 8 * MB ? ["lc=3:lp=0:pb=2", "lc=4:lp=0:pb=0", "lc=1:lp=1:pb=1"] : ["lc=3:lp=0:pb=2"];
+        let best = null;
+        for (const v of variants) {
+          const r = await run(["a", "-txz", "-mx9", "-mcrc=0", `-m0=LZMA2:d=${d}m:fb=273:mc=1000000:${v}`, "-mmt=1", "/o.xz", "/d"], "/d", u, "/o.xz");
+          if (!best || r.length < best.length) best = r;
+        }
+        return best;
       },
       d: (u) => run(["e", "-y", "-o/x", "/i.xz"], "/i.xz", u, "/x/i"),
     },
