@@ -1,0 +1,22 @@
+{
+  "name": "full-power",
+  "version": "1.0.0",
+  "description": "元に戻せる範囲で限界まで圧縮するブラウザアプリ",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/worker.js --bundle --format=iife --minify --outfile=app/worker.js --external:module --define:import.meta.url=undefined && cp node_modules/brotli-wasm/pkg.web/brotli_wasm_bg.wasm app/brotli.wasm && cp node_modules/@bokuweb/zstd-wasm/dist/web/zstd.wasm app/zstd.wasm && cp node_modules/7z-wasm/7zz.wasm app/7zz.wasm",
+    "test": "esbuild test/roundtrip.mjs --bundle --platform=node --format=esm --outfile=build/test.mjs --external:module --banner:js=\"import {createRequire as __cr} from 'module'; const require=__cr(import.meta.url);\" && node build/test.mjs"
+  },
+  "dependencies": {
+    "@bokuweb/zstd-wasm": "0.0.28",
+    "7z-wasm": "1.2.0",
+    "brotli-wasm": "3.0.1",
+    "fflate": "0.8.4",
+    "pako": "3.0.3",
+    "pako1": "npm:pako@1.0.11"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

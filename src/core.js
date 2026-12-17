@@ -1,0 +1,252 @@
+// MINZ core: container format, zip "precomp" transform, best-of compression.
+import * as fflate from "fflate";
+import * as pako2 from "pako";
+import pako1 from "pako1";
+// pako1 = classic zlib output (most zip tools), pako2 = Chromium-zlib output
+const ZLIBS = [pako1, pako2];
+
+export const METHODS = {
+  0: { id: "store", label: "無圧縮" },
+  1: { id: "deflate", label: "Deflate (Zip同等) レベル9" },
+  2: { id: "brotli", label: "Brotli 品質11" },
+  3: { id: "zstd", label: "Zstandard レベル22" },
+  4: { id: "xz", label: "XZ (LZMA2) 最高設定" },
+  5: { id: "ppmd", label: "PPMd 最高設定" },
+};
+const te = new TextEncoder(), td = new TextDecoder();
+const MAGIC = [0x4d, 0x4e, 0x5a, 0x01]; // "MNZ" v1
+
+export async function sha256(u8) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", u8));
+}
+export const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, "0")).join("");
+function eq(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// ---------- container ----------
+export function packContainer({ method, flags, name, size, hash, payload }) {
+  const nb = te.encode(name).subarray(0, 65535);
+  const head = new Uint8Array(4 + 1 + 1 + 2 + nb.length + 8 + 32);
+  const dv = new DataView(head.buffer);
+  head.set(MAGIC, 0);
+  head[4] = method; head[5] = flags;
+  dv.setUint16(6, nb.length, true);
+  head.set(nb, 8);
+  let o = 8 + nb.length;
+  dv.setUint32(o, size % 2 ** 32, true); dv.setUint32(o + 4, Math.floor(size / 2 ** 32), true);
+  head.set(hash, o + 8);
+  const out = new Uint8Array(head.length + payload.length);
+  out.set(head, 0); out.set(payload, head.length);
+  return out;
+}
+export function isContainer(u8) {
+  return u8.length > 48 && MAGIC.every((b, i) => u8[i] === b);
+}
+export function unpackContainer(u8) {
+  if (!isContainer(u8)) throw new Error("このアプリで圧縮したファイルではありません");
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const method = u8[4], flags = u8[5];
+  const nl = dv.getUint16(6, true);
+  const name = td.decode(u8.subarray(8, 8 + nl));
+  let o = 8 + nl;
+  const size = dv.getUint32(o, true) + dv.getUint32(o + 4, true) * 2 ** 32;
+  const hash = u8.slice(o + 8, o + 40);
+  return { method, flags, name, size, hash, payload: u8.subarray(o + 40) };
+}
+
+// ---------- zip precomp ----------
+// Finds Deflate streams inside a zip that zlib (pako) reproduces bit-for-bit,
+// so they can be stored inflated and re-deflated exactly on restore.
+function parseZip(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const n = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  if (p === 0xffffffff || n === 0xffff) return null; // zip64: skip
+  const entries = [];
+  for (let k = 0; k < n; k++) {
+    if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) return null;
+    const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true), usize = dv.getUint32(p + 24, true);
+    const nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = td.decode(u8.subarray(p + 46, p + 46 + nl));
+    p += 46 + nl + el + cl;
+    if (lho + 30 > u8.length || dv.getUint32(lho, true) !== 0x04034b50) continue;
+    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    if (method !== 8 || (flags & 1) || csize === 0xffffffff || start + csize > u8.length) continue;
+    entries.push({ name, start, csize, usize });
+  }
+  return entries;
+}
+
+function tryReproduce(comp, raw) {
+  for (let v = 0; v < ZLIBS.length; v++) for (const level of [6, 9, 5, 8, 7, 4, 3, 2, 1]) {
+    let pos = 0, ok = true;
+    const d = new ZLIBS[v].Deflate({ level, raw: true, windowBits: 15, memLevel: 8 });
+    d.onData = (c) => {
+      if (!ok) return;
+      if (pos + c.length > comp.length) { ok = false; return; }
+      for (let i = 0; i < c.length; i++) if (c[i] !== comp[pos + i]) { ok = false; return; }
+      pos += c.length;
+    };
+    d.onEnd = () => {};
+    const STEP = 1 << 16;
+    for (let i = 0; i < raw.length && ok; i += STEP) d.push(raw.subarray(i, i + STEP), false);
+    if (ok) d.push(new Uint8Array(0), true);
+    if (ok && pos === comp.length) return level | (v << 4);
+  }
+  return 0;
+}
+
+export function zipTransform(u8, onProgress = () => {}) {
+  const entries = parseZip(u8);
+  if (!entries || !entries.length) return null;
+  entries.sort((a, b) => a.start - b.start);
+  const regions = [];
+  let done = 0, total = entries.reduce((s, e) => s + e.csize, 0) || 1, last = -1;
+  for (const e of entries) {
+    if (e.start < last) continue; // overlapping: skip
+    const comp = u8.subarray(e.start, e.start + e.csize);
+    let raw;
+    try { raw = fflate.inflateSync(comp); } catch { raw = null; }
+    if (raw && raw.length === e.usize) {
+      const level = tryReproduce(comp, raw);
+      if (level) { regions.push({ off: e.start, clen: e.csize, raw, level, name: e.name }); last = e.start + e.csize; }
+    }
+    done += e.csize; onProgress(done / total);
+  }
+  if (!regions.length) return { regions: 0, entries: entries.length, data: null };
+  const nReg = regions.length;
+  const meta = new Uint8Array(4 + 4 + nReg * 13 + 4);
+  const dv = new DataView(meta.buffer);
+  meta.set([0x5a, 0x50, 0x43, 0x31], 0); // ZPC1
+  dv.setUint32(4, nReg, true);
+  let o = 8, skelLen = u8.length, rawLen = 0;
+  for (const r of regions) {
+    dv.setUint32(o, r.off, true); dv.setUint32(o + 4, r.clen, true);
+    dv.setUint32(o + 8, r.raw.length, true); meta[o + 12] = r.level; o += 13;
+    skelLen -= r.clen; rawLen += r.raw.length;
+  }
+  dv.setUint32(o, skelLen, true);
+  const out = new Uint8Array(meta.length + skelLen + rawLen);
+  out.set(meta, 0);
+  let w = meta.length, prev = 0;
+  for (const r of regions) { out.set(u8.subarray(prev, r.off), w); w += r.off - prev; prev = r.off + r.clen; }
+  out.set(u8.subarray(prev), w); w += u8.length - prev;
+  for (const r of regions) { out.set(r.raw, w); w += r.raw.length; }
+  return { regions: nReg, entries: entries.length, data: out, names: regions.map((r) => r.name) };
+}
+
+export function zipRestore(t, onProgress = () => {}) {
+  const dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+  if (dv.getUint32(0, true) !== 0x3143505a) throw new Error("Zip復元データが壊れています");
+  const n = dv.getUint32(4, true);
+  const regs = [];
+  let o = 8;
+  for (let i = 0; i < n; i++) {
+    regs.push({ off: dv.getUint32(o, true), clen: dv.getUint32(o + 4, true), rlen: dv.getUint32(o + 8, true), level: t[o + 12] });
+    o += 13;
+  }
+  const skelLen = dv.getUint32(o, true); o += 4;
+  const skel = t.subarray(o, o + skelLen);
+  let rp = o + skelLen;
+  const total = skelLen + regs.reduce((s, r) => s + r.clen, 0);
+  const out = new Uint8Array(total);
+  let w = 0, sp = 0, prev = 0, i = 0;
+  for (const r of regs) {
+    const gap = r.off - prev;
+    out.set(skel.subarray(sp, sp + gap), w); w += gap; sp += gap;
+    const raw = t.subarray(rp, rp + r.rlen); rp += r.rlen;
+    const z = ZLIBS[r.level >> 4];
+    if (!z) throw new Error("未対応のZip復元データです");
+    const c = z.deflateRaw(raw, { level: r.level & 15, windowBits: 15, memLevel: 8 });
+    if (c.length !== r.clen) throw new Error("Zipの再構築に失敗しました");
+    out.set(c, w); w += c.length; prev = r.off + r.clen;
+    onProgress(++i / regs.length);
+  }
+  out.set(skel.subarray(sp), w);
+  return out;
+}
+
+// ---------- best-of ----------
+// codecs: { [id]: { c(u8)=>u8|Promise, d(u8)=>u8|Promise } }
+export async function compressBest(file, name, codecs, report = () => {}) {
+  const hash = await sha256(file);
+  let input = file, flags = 0, zipInfo = null;
+  if (file.length > 4 && file[0] === 0x50 && file[1] === 0x4b) {
+    report({ phase: "zip", progress: 0 });
+    const z = zipTransform(file, (p) => report({ phase: "zip", progress: p }));
+    if (z) {
+      zipInfo = { entries: z.entries, regions: z.regions };
+      if (z.data) { input = z.data; flags |= 1; }
+    }
+  }
+  const results = [{ method: 0, size: input.length, payload: input, ms: 0 }];
+  for (const m of [1, 5, 4, 3, 2]) {
+    const id = METHODS[m].id;
+    if (!codecs[id]) { results.push({ method: m, error: "読み込めませんでした" }); continue; }
+    report({ phase: "method", method: m });
+    const t0 = Date.now();
+    try {
+      const payload = await codecs[id].c(input);
+      results.push({ method: m, size: payload.length, payload, ms: Date.now() - t0 });
+    } catch (e) {
+      results.push({ method: m, error: String(e && e.message || e) });
+    }
+    report({ phase: "methodDone", result: strip(results[results.length - 1]) });
+  }
+  const ok = results.filter((r) => r.payload);
+  ok.sort((a, b) => a.size - b.size);
+  // verify the winner (and fall back to the next one if it fails)
+  for (const best of ok) {
+    report({ phase: "verify", method: best.method });
+    const container = packContainer({ method: best.method, flags, name, size: file.length, hash, payload: best.payload });
+    try {
+      const back = await decompressContainer(container, codecs);
+      if (back.verified) {
+        return { container, best: strip(best), results: results.map(strip), zipInfo, transformedSize: input.length, flags };
+      }
+    } catch (e) { /* try next */ }
+    best.error = "検証で不一致"; 
+  }
+  throw new Error("どの方式でも元に戻ることを確認できませんでした");
+}
+const strip = (r) => ({ method: r.method, size: r.size, ms: r.ms, error: r.error });
+
+export async function decompressContainer(u8, codecs, report = () => {}) {
+  const c = unpackContainer(u8);
+  const meta = METHODS[c.method];
+  if (!meta) throw new Error("未対応の圧縮方式です");
+  let data;
+  if (c.method === 0) data = c.payload;
+  else {
+    if (!codecs[meta.id]) throw new Error(meta.label + " を読み込めませんでした");
+    data = await codecs[meta.id].d(c.payload);
+  }
+  if (c.flags & 1) data = zipRestore(data, (p) => report({ phase: "zipRestore", progress: p }));
+  const h = await sha256(data);
+  return { name: c.name, data, method: c.method, verified: data.length === c.size && eq(h, c.hash), hash: hex(c.hash) };
+}
+
+// ---------- download wrapper (stored zip, valid everywhere) ----------
+export function storedZip(name, data) {
+  return fflate.zipSync({ [name]: [data, { level: 0 }] });
+}
+export function readUpload(u8) {
+  if (isContainer(u8)) return u8;
+  if (u8[0] === 0x50 && u8[1] === 0x4b) {
+    let files;
+    try { files = fflate.unzipSync(u8, { filter: (f) => /\.minz$/i.test(f.name) }); } catch { files = null; }
+    const k = files && Object.keys(files)[0];
+    if (k && isContainer(files[k])) return files[k];
+  }
+  throw new Error("このアプリで圧縮したファイル（.minz または .minz.zip）を選んでください");
+}

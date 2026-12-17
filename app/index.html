@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>限界まで圧縮</title>
+<meta name="claude:search" content="ファイルを元に戻せる範囲でできるだけ小さく圧縮するツール。Deflate、Brotli、Zstandard、XZ、PPMdを最高設定で全部試して一番小さい結果を選び、Zipは中身をまとめ直して縮めます。解凍すると元のファイルとバイト単位で一致することを確認します。暗い紫の画面に、方式ごとのサイズを棒グラフで並べるアーカイバ風のアプリです。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;500&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1a0f1f;--ink:#fff;--soft:#cdbfd9;--dusk:#8f7aa8;--rose:#ff8fa3;--panel:#25172c;--line:#3a2844;--good:#9be3b0}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+main{max-width:760px;margin:0 auto;padding:28px 18px 60px}
+h1{font:300 clamp(34px,8vw,52px)/1.05 "Inter Tight","Hiragino Sans",sans-serif;margin:0 0 10px;letter-spacing:-.01em}
+h2{font:500 20px/1.3 "Inter Tight","Hiragino Sans",sans-serif;margin:0 0 12px}
+p{margin:0 0 12px}
+.lead{color:var(--soft);max-width:60ch}
+.drop{display:grid;place-items:center;text-align:center;gap:10px;margin:22px 0 14px;min-height:300px;border:2px dashed var(--dusk);border-radius:18px;padding:26px 18px;cursor:pointer;background:radial-gradient(120% 90% at 50% 0%,#2d1b36 0%,var(--bg) 70%)}
+.drop.over{border-color:var(--rose);background:#2a1630}
+.drop svg{width:min(220px,60vw);height:auto}
+.drop b{font:500 22px/1.3 "Inter Tight","Hiragino Sans",sans-serif}
+.drop span{color:var(--soft);font-size:15px}
+button,.btn{font:600 16px/1 Inter,"Hiragino Sans",sans-serif;min-height:48px;padding:0 22px;border-radius:999px;border:0;background:var(--rose);color:#2a0d16;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--dusk)}
+button:focus-visible,.drop:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.5}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;margin:16px 0}
+.big{font:300 clamp(30px,8vw,46px)/1.1 "Inter Tight",sans-serif;margin:4px 0 6px}
+.big em{font-style:normal;color:var(--rose)}
+.muted{color:var(--soft);font-size:14px}
+.ok{color:var(--good);font-weight:600}
+.warn{color:var(--rose)}
+.bars{display:grid;gap:9px;margin-top:6px}
+.bar{display:grid;grid-template-columns:minmax(0,9.5em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px}
+.track{height:12px;background:#2f2038;border-radius:6px;overflow:hidden}
+.fill{height:100%;background:var(--dusk);border-radius:6px;transition:width .4s}
+.bar.win .fill{background:var(--rose)}
+.bar.win .nm{color:var(--rose);font-weight:600}
+.bar .sz{font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap}
+.bar.run .sz{color:#fff}
+.how{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));margin-top:8px}
+.how div{border-top:2px solid var(--line);padding-top:10px}
+.how b{display:block;margin-bottom:4px}
+details{margin-top:24px;color:var(--soft)}
+summary{cursor:pointer;color:var(--ink);font-weight:600;min-height:44px;display:flex;align-items:center}
+.hidden{display:none!important}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+@media (prefers-reduced-motion:reduce){.fill{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>限界まで圧縮</h1>
+  <p class="lead">いくつもの圧縮方式を最高設定で全部試して、いちばん小さくなったものを残します。元に戻すと、元のファイルと1バイトも違わないことを確かめます。ファイルはこの端末の中だけで処理され、どこにも送られません。</p>
+
+  <label class="drop" id="drop" tabindex="0">
+    <svg viewBox="0 0 220 120" aria-hidden="true">
+      <rect x="6" y="14" width="78" height="92" rx="8" fill="#8f7aa8"/>
+      <rect x="18" y="30" width="54" height="6" rx="3" fill="#1a0f1f" opacity=".5"/>
+      <rect x="18" y="44" width="44" height="6" rx="3" fill="#1a0f1f" opacity=".5"/>
+      <rect x="18" y="58" width="50" height="6" rx="3" fill="#1a0f1f" opacity=".5"/>
+      <rect x="18" y="72" width="38" height="6" rx="3" fill="#1a0f1f" opacity=".5"/>
+      <path d="M100 60h34m-10-10 10 10-10 10" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="150" y="44" width="40" height="34" rx="6" fill="#ff8fa3"/>
+      <rect x="158" y="56" width="24" height="5" rx="2.5" fill="#2a0d16" opacity=".5"/>
+    </svg>
+    <b id="dropTitle">ファイルを選ぶ</b>
+    <span id="dropSub">圧縮したいファイル、または元に戻したい .minz.zip を選んでください</span>
+    <input type="file" id="file">
+  </label>
+
+  <section id="work" class="card hidden" aria-live="polite">
+    <h2 id="workTitle">圧縮しています</h2>
+    <p class="muted" id="workNote"></p>
+    <div class="bars" id="bars"></div>
+  </section>
+
+  <section id="result" class="card hidden" aria-live="polite">
+    <p class="muted" id="resLabel"></p>
+    <p class="big" id="resBig"></p>
+    <p id="resCheck"></p>
+    <p id="resNote" class="muted"></p>
+    <div class="row">
+      <button id="save">保存する</button>
+      <button id="again" class="ghost">別のファイル</button>
+    </div>
+    <p id="saveMsg" class="muted" style="margin-top:12px"></p>
+  </section>
+
+  <section class="card">
+    <h2>しくみ</h2>
+    <div class="how">
+      <div><b>全部試す</b>Deflate、Brotli、Zstandard、XZ、PPMdを最高設定でかけ、いちばん小さいものを選びます。文章やデータは大きく縮みます。</div>
+      <div><b>Zipは中身から</b>Zipの中の圧縮を一度ほどき、全部まとめて強い方式で圧縮し直します。元に戻すときは元のZipをそっくり作り直します。</div>
+      <div><b>必ず確かめる</b>保存の前に一度元に戻し、指紋（SHA-256）が元と一致したものだけを保存します。</div>
+    </div>
+  </section>
+
+  <details>
+    <summary>縮まないファイルについて</summary>
+    <p>写真（JPEG・HEIC）、動画、音楽、圧縮済みのファイルは、すでに中の無駄が取り除かれているので、ほとんど小さくなりません。どんな方法でも、何度かけても同じです。その場合はそう表示します。</p>
+    <p>Zipは、作ったアプリの圧縮の仕方をこのページで再現できたときだけ中身からまとめ直せます。再現できないZipは、そのまま圧縮します。</p>
+    <p>とても大きなファイル（数百MB以上）は、iPhoneのメモリが足りずに止まることがあります。</p>
+  </details>
+</main>
+
+<script>
+{
+const $ = (id) => document.getElementById(id);
+const NAMES = {0:"そのまま",1:"Deflate",2:"Brotli",3:"Zstandard",4:"XZ",5:"PPMd"};
+const ORDER = [1,5,4,3,2];
+const OK_EXT = "gif png jpg jpeg webp mp4 webm mov txt json md docx pptx epub csv ttf html svg pdf xlsx zip fig ics mp3 m4a tif tiff otf woff2 psd ai sketch step stp stl".split(" ");
+const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : n < 1073741824 ? (n/1048576).toFixed(2) + " MB" : (n/1073741824).toFixed(2) + " GB";
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+let pendingName = "", worker = null, readyP = null, out = null, original = 0, timer = 0, t0 = 0;
+let downloads = null;
+window.claude?.use?.("downloads").then((d) => { downloads = d; }).catch(() => {});
+
+function startWorker() {
+  if (readyP) return readyP;
+  const base = new URL(".", location.href).href, url = new URL("worker.js", base);
+  readyP = new Promise((resolve, reject) => {
+    let ready = false, triedBlob = false;
+    const attach = (w) => {
+      worker = w;
+      w.onmessage = (e) => { if (e.data.type === "ready") { ready = true; resolve(e.data.errors); } else onMsg(e.data); };
+      w.onerror = (e) => {
+        e.preventDefault?.();
+        if (ready) { fail("処理中にエラーが起きました。ファイルが大きすぎる可能性があります"); worker.terminate(); readyP = null; return; }
+        if (!triedBlob) { triedBlob = true; viaBlob(); } else { readyP = null; reject(new Error("処理の準備に失敗しました")); }
+      };
+      w.postMessage({ type: "init", base });
+    };
+    const viaBlob = () => fetch(url).then((r) => r.text()).then((t) => attach(new Worker(URL.createObjectURL(new Blob([t], { type: "text/javascript" }))))).catch(() => { readyP = null; reject(new Error("処理の準備に失敗しました")); });
+    try { attach(new Worker(url)); } catch { triedBlob = true; viaBlob(); }
+  });
+  return readyP;
+}
+
+function rows(results, running) {
+  const max = Math.max(original, ...results.filter((r) => r.size).map((r) => r.size), 1);
+  const best = results.filter((r) => r.size && r.method !== 0).sort((a, b) => a.size - b.size)[0];
+  const list = [{ method: 0, size: original }].concat(ORDER.map((m) => results.find((r) => r.method === m) || { method: m }));
+  $("bars").innerHTML = list.map((r) => {
+    const w = r.size ? Math.max(1, r.size / max * 100) : 0;
+    const win = !running && best && r.method === best.method;
+    const sz = r.error ? "使えません" : r.size ? fmt(r.size) : r.method === running ? "実行中…" : "待機中";
+    return `<div class="bar${win ? " win" : ""}${r.method === running ? " run" : ""}"><span class="nm">${r.method === 0 ? "元のサイズ" : NAMES[r.method]}</span><span class="track"><span class="fill" style="width:${w}%"></span></span><span class="sz">${esc(sz)}</span></div>`;
+  }).join("");
+}
+
+let liveResults = [], running = null;
+function onMsg(m) {
+  if (m.type === "progress") {
+    if (m.phase === "zip") { $("workNote").textContent = "Zipの中身を調べています… " + Math.round((m.progress || 0) * 100) + "%"; }
+    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中"; rows(liveResults, running); }
+    else if (m.phase === "methodDone") { liveResults.push(m.result); running = null; rows(liveResults, null); }
+    else if (m.phase === "verify") { $("workNote").textContent = "元に戻せるか確かめています…"; }
+    else if (m.phase === "restore" || m.phase === "zipRestore") { $("workNote").textContent = m.phase === "zipRestore" ? "元のZipを組み立て直しています… " + Math.round((m.progress || 0) * 100) + "%" : "元に戻しています…"; }
+  } else if (m.type === "compressed") showCompressed(m);
+  else if (m.type === "restored") showRestored(m);
+  else if (m.type === "error") fail(m.message);
+}
+
+function begin(title) {
+  $("result").classList.add("hidden");
+  $("work").classList.remove("hidden");
+  $("workTitle").textContent = title;
+  $("bars").innerHTML = "";
+  $("saveMsg").textContent = "";
+  t0 = Date.now();
+  clearInterval(timer);
+  timer = setInterval(() => { $("workTitle").textContent = title + "（" + Math.round((Date.now() - t0) / 1000) + "秒）"; }, 1000);
+}
+function end() { clearInterval(timer); $("work").classList.add("hidden"); $("result").classList.remove("hidden"); $("save").disabled = false; }
+function fail(msg) {
+  end();
+  out = null;
+  $("resLabel").textContent = "うまくいきませんでした";
+  $("resBig").textContent = "";
+  $("resCheck").innerHTML = `<span class="warn">${esc(msg)}</span>`;
+  $("resNote").textContent = "";
+  $("save").classList.add("hidden");
+}
+
+function showCompressed(m) {
+  end();
+  m.fileName = pendingName;
+  const final = m.wrappedSize, saved = 1 - final / m.size;
+  out = { name: m.fileName + ".minz.zip", buf: m.buf };
+  $("save").classList.remove("hidden");
+  $("resLabel").textContent = m.fileName;
+  $("resBig").innerHTML = `${fmt(m.size)} → <em>${fmt(final)}</em>`;
+  const methodName = NAMES[m.best.method];
+  if (saved > 0.005) {
+    $("resCheck").innerHTML = `<span class="ok">元に戻ることを確認済み</span>　${Math.round(saved * 1000) / 10}% 小さくなりました（${esc(methodName)}）`;
+  } else {
+    $("resCheck").innerHTML = `<span class="warn">このファイルはこれ以上小さくできませんでした</span>`;
+  }
+  let note = [];
+  if (m.zipInfo) {
+    if (m.zipInfo.regions) note.push(`Zipの中の ${m.zipInfo.regions}/${m.zipInfo.entries} 個のファイルをほどいてまとめ直しました。元に戻すと、元のZipが1バイトも違わず作り直されます。`);
+    else note.push("このZipは、作ったアプリの圧縮の仕方を再現できなかったため、中身をほどかずにそのまま圧縮しました。");
+  }
+  if (saved <= 0.03) note.push("写真・動画・音楽・圧縮済みのファイルは、中の無駄がもう取り除かれているので、どの方式でもほとんど縮みません。保存しても容量はほぼ同じです。");
+  note.push("保存されるのは .minz.zip です。元に戻すときは、このページでそのファイル（または中の .minz）を選んでください。");
+  $("resNote").textContent = note.join(" ");
+  rows(m.results, null);
+  $("work").classList.remove("hidden");
+  $("workTitle").textContent = "方式ごとの結果";
+  $("workNote").textContent = "";
+}
+
+function showRestored(m) {
+  end();
+  const ext = (m.name.split(".").pop() || "").toLowerCase();
+  const direct = m.name.includes(".") && OK_EXT.includes(ext);
+  out = { name: m.name, buf: m.buf, direct };
+  $("save").classList.remove("hidden");
+  $("resLabel").textContent = "元に戻しました";
+  $("resBig").innerHTML = `<em>${esc(m.name)}</em>`;
+  $("resCheck").innerHTML = `<span class="ok">元のファイルと完全に一致</span>　${fmt(m.size)}`;
+  $("resNote").textContent = direct ? "" : "この種類のファイルはここから直接保存できないため、同じ名前のZipに入れて保存します。開くと元のファイルが出てきます。";
+}
+
+async function save() {
+  if (!out) return;
+  if (!downloads) { $("saveMsg").textContent = "この画面では保存できません。claude.ai でこのページを開いてください。"; return; }
+  $("save").disabled = true;
+  try {
+    let name = out.name, data = new Blob([out.buf]);
+    if (out.direct === false) { name = out.name + ".zip"; data = new Blob([storedZip(out.name, new Uint8Array(out.buf))]); }
+    const r = await downloads.save({ filename: name, data });
+    $("saveMsg").textContent = r.status === "saved" ? "保存しました。" : "渡しました。";
+  } catch (e) {
+    const c = e && e.code;
+    $("saveMsg").textContent = c === "declined" ? "保存をやめました。" : c === "rate_limited" ? "少し待ってからもう一度押してください。" : c === "host_unavailable" ? "このアプリでは保存できません。ブラウザかパソコンで開いてください。" : "保存できませんでした。";
+  } finally { $("save").disabled = false; }
+}
+
+// minimal stored zip (for restored files whose type can't be saved directly)
+function crc32(u) { let c, t = crc32.t; if (!t) { t = crc32.t = new Int32Array(256); for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } } c = -1; for (let i = 0; i < u.length; i++) c = t[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+function storedZip(name, data) {
+  const nb = new TextEncoder().encode(name), crc = crc32(data), n = data.length;
+  const lh = new DataView(new ArrayBuffer(30)), ch = new DataView(new ArrayBuffer(46)), ed = new DataView(new ArrayBuffer(22));
+  lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x800, true); lh.setUint32(14, crc, true); lh.setUint32(18, n, true); lh.setUint32(22, n, true); lh.setUint16(26, nb.length, true);
+  ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x800, true); ch.setUint32(16, crc, true); ch.setUint32(20, n, true); ch.setUint32(24, n, true); ch.setUint16(28, nb.length, true);
+  ed.setUint32(0, 0x06054b50, true); ed.setUint16(8, 1, true); ed.setUint16(10, 1, true); ed.setUint32(12, 46 + nb.length, true); ed.setUint32(16, 30 + nb.length + n, true);
+  return new Blob([lh, nb, data, ch, nb, ed]);
+}
+
+function isOurs(u8) {
+  if (u8[0] === 0x4d && u8[1] === 0x4e && u8[2] === 0x5a && u8[3] === 1) return true;
+  return false;
+}
+
+async function handle(file) {
+  if (!file) return;
+  const buf = await file.arrayBuffer();
+  const head = new Uint8Array(buf, 0, Math.min(64, buf.byteLength));
+  const restore = isOurs(head) || /\.minz(\.zip)?$/i.test(file.name);
+  original = buf.byteLength;
+  liveResults = []; running = null;
+  begin(restore ? "元に戻しています" : "圧縮しています");
+  $("workNote").textContent = "準備しています（初回は数秒かかります）";
+  if (!restore) rows([], null);
+  try {
+    const errors = await startWorker();
+    if (!restore && errors && Object.keys(errors).length) $("workNote").textContent = "一部の方式が読み込めなかったので、使える方式だけで試します";
+  } catch (e) { fail(e.message); return; }
+  pendingName = file.name;
+  worker.postMessage(restore ? { type: "decompress", buf } : { type: "compress", name: file.name, buf }, [buf]);
+}
+
+$("file").addEventListener("change", (e) => { handle(e.target.files[0]); e.target.value = ""; });
+const drop = $("drop");
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } });
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handle(e.dataTransfer.files[0]); });
+$("save").addEventListener("click", save);
+$("again").addEventListener("click", () => { $("result").classList.add("hidden"); $("work").classList.add("hidden"); $("file").click(); });
+}
+</script>
+</body>
+</html>
