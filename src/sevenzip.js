@@ -14,17 +14,24 @@ export function make7z(factory) {
     xz: {
       // no integrity check inside xz (the container keeps SHA-256);
       // literal-context variants for inputs up to 8MB, keep the smallest
-      c: async (u) => {
-        const d = pow2(u.length, MB, 32 * MB) / MB; // dictionary never bigger than needed, max 32MB (memory on phones)
-        const variants = u.length <= 8 * MB ? ["lc=3:lp=0:pb=2", "lc=4:lp=0:pb=0", "lc=1:lp=1:pb=1"] : ["lc=3:lp=0:pb=2"];
+      // opts.filter: branch-call filter for executables (BCJ, ARM64, ...)
+      c: async (u, opts = {}) => {
+        const d = pow2(u.length, MB, 32 * MB) / MB;
+        const f = opts.filter ? [`-mf=${opts.filter}`] : []; // dictionary never bigger than needed, max 32MB (memory on phones)
+        const variants = u.length <= 4 * MB ? ["lc=3:lp=0:pb=2", "lc=4:lp=0:pb=0", "lc=1:lp=1:pb=1"] : ["lc=3:lp=0:pb=2"];
         let best = null;
         for (const v of variants) {
-          const r = await run(["a", "-txz", "-mx9", "-mcrc=0", `-m0=LZMA2:d=${d}m:fb=273:mc=1000000:${v}`, "-mmt=1", "/o.xz", "/d"], "/d", u, "/o.xz");
+          const r = await run(["a", "-txz", "-mx9", "-mcrc=0", ...f, `-m0=LZMA2:d=${d}m:fb=273:mc=1000000:${v}`, "-mmt=1", "/o.xz", "/d"], "/d", u, "/o.xz");
           if (!best || r.length < best.length) best = r;
         }
         return best;
       },
       d: (u) => run(["e", "-y", "-o/x", "/i.xz"], "/i.xz", u, "/x/i"),
+    },
+    bzip2: {
+      // Burrows-Wheeler transform (block sorting); 900k blocks
+      c: (u) => run(["a", "-tbzip2", "-mx9", "-mmt=1", "/o.bz2", "/d"], "/d", u, "/o.bz2"),
+      d: (u) => run(["e", "-y", "-o/x", "/i.bz2"], "/i.bz2", u, "/x/i"),
     },
     ppmd: {
       // PPMd is fast, so try a few model orders and keep the smallest

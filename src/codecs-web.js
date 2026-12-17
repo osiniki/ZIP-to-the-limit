@@ -5,6 +5,9 @@ import { compress as zc } from "../node_modules/@bokuweb/zstd-wasm/dist/web/simp
 import { decompress as zd } from "../node_modules/@bokuweb/zstd-wasm/dist/web/simple/decompress.js";
 import brotliInit, * as brotli from "../node_modules/brotli-wasm/pkg.web/brotli_wasm.js";
 import { make7z } from "./sevenzip.js";
+import { makePreflate } from "./preflate.js";
+import { makeBrunsli } from "./brunsli.js";
+import { makeZpaq } from "./zpaq.js";
 
 const MB = 1 << 20;
 // Loads every codec it can. fetchBytes(name) -> Promise<Uint8Array>
@@ -22,7 +25,7 @@ export async function loadCodecs(fetchBytes, onStatus = () => {}) {
     (async () => {
       const bytes = await fetchBytes("zstd.wasm");
       await zstdInit(async () => bytes);
-      codecs.zstd = { c: (u) => zc(u, u.length <= 16 * MB ? 22 : 19), d: (u) => zd(u) };
+      codecs.zstd = { c: (u, o = {}) => zc(u, o.level || (u.length <= 16 * MB ? 22 : 19)), d: (u) => zd(u) };
     })().catch((e) => (errors.zstd = String(e))),
     (async () => {
       const mod = await WebAssembly.compile(await fetchBytes("7zz.wasm"));
@@ -32,8 +35,17 @@ export async function loadCodecs(fetchBytes, onStatus = () => {}) {
         instantiateWasm(imports, cb) { WebAssembly.instantiate(mod, imports).then((inst) => cb(inst, mod)); return {}; },
       });
       const s = make7z(factory);
-      codecs.xz = s.xz; codecs.ppmd = s.ppmd;
-    })().catch((e) => (errors.xz = errors.ppmd = String(e))),
+      codecs.xz = s.xz; codecs.ppmd = s.ppmd; codecs.bzip2 = s.bzip2;
+    })().catch((e) => (errors.xz = errors.ppmd = errors.bzip2 = String(e))),
+    (async () => {
+      codecs.preflate = makePreflate(await WebAssembly.compile(await fetchBytes("preflate.wasm")));
+    })().catch((e) => (errors.preflate = String(e))),
+    (async () => {
+      codecs.jpeg = makeBrunsli(await WebAssembly.compile(await fetchBytes("brunsli.wasm")));
+    })().catch((e) => (errors.jpeg = String(e))),
+    (async () => {
+      codecs.zpaq = makeZpaq(await WebAssembly.compile(await fetchBytes("zpaq.wasm")));
+    })().catch((e) => (errors.zpaq = String(e))),
   ]);
   onStatus(errors);
   return { codecs, errors };

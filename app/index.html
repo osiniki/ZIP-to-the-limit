@@ -67,8 +67,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
       <rect x="158" y="56" width="24" height="5" rx="2.5" fill="#2a0d16" opacity=".5"/>
     </svg>
     <b id="dropTitle">ファイルを選ぶ</b>
-    <span id="dropSub">圧縮したいファイル、または元に戻したい .minz.zip を選んでください</span>
-    <input type="file" id="file">
+    <span id="dropSub">圧縮したいファイル（何個でも）、または元に戻したい .minz.zip を選んでください</span>
+    <input type="file" id="file" multiple>
   </label>
 
   <section id="work" class="card hidden" aria-live="polite">
@@ -92,16 +92,18 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
   <section class="card">
     <h2>しくみ</h2>
     <div class="how">
-      <div><b>全部試す</b>Deflate、Brotli、Zstandard、XZ、PPMdを最高設定でかけ、保存されるファイルの大きさでいちばん小さいものを選びます。文章やデータは大きく縮みます。</div>
-      <div><b>Zipは中身から</b>Zipの中の圧縮を一度ほどいた版と、Zipのままの版の両方を試し、小さいほうを残します。元に戻すときは元のZipをそっくり作り直します。</div>
+      <div><b>全部試す</b>Deflate、BWT、PPMd、XZ、Zstandard、Brotli、ZPAQ（文脈混合）を最高設定でかけ、保存されるファイルの大きさでいちばん小さいものを選びます。</div>
+      <div><b>圧縮済みは中から</b>Zip・Office文書・PNG・PDF・gzipの中の圧縮を一度ほどいてから圧縮し直します。元に戻すときは元のファイルを1バイトも違わず作り直します。</div>
+      <div><b>種類に合わせる</b>JPEGは画質を変えずに約2割小さく詰め直し、音声・画像・表データ・実行ファイルには向いた前処理をかけます。中身の種類が混ざったファイルは部分ごとに方式を変えます。</div>
+      <div><b>まとめて</b>複数のファイルを選ぶと、1つにまとめて圧縮します。元に戻すとZipで出てきます。</div>
       <div><b>必ず確かめる</b>保存の前に一度元に戻し、指紋（SHA-256）が元と一致したものだけを保存します。</div>
     </div>
   </section>
 
   <details>
     <summary>縮まないファイルについて</summary>
-    <p>写真（JPEG・HEIC）、動画、音楽、圧縮済みのファイルは、すでに中の無駄が取り除かれているので、ほとんど小さくなりません。どんな方法でも、何度かけても同じです。その場合はそう表示します。</p>
-    <p>Zipは、作ったアプリの圧縮の仕方をこのページで再現できたときだけ中身からまとめ直せます。再現できないZipは、そのまま圧縮します。</p>
+    <p>JPEGは約2割小さくなりますが、HEICの写真、動画、MP3などの音楽、7zやRARなどは、すでに中の無駄が取り除かれているので、ほとんど小さくなりません。どんな方法でも、何度かけても同じです。その場合はそう表示します。</p>
+    <p>ZPAQ（文脈混合）が選ばれたファイルは、元に戻すときも圧縮と同じくらい時間がかかります。</p>
     <p>とても大きなファイル（数百MB以上）は、iPhoneのメモリが足りずに止まることがあります。</p>
   </details>
 </main>
@@ -109,8 +111,10 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 <script>
 {
 const $ = (id) => document.getElementById(id);
-const NAMES = {0:"そのまま",1:"Deflate",2:"Brotli",3:"Zstandard",4:"XZ",5:"PPMd"};
-const ORDER = [1,5,4,3,2];
+const NAMES = {0:"そのまま",1:"Deflate",2:"Brotli",3:"Zstandard",4:"XZ",5:"PPMd",6:"BWT",7:"JPEG再圧縮",8:"ZPAQ",9:"ブロック分割"};
+const ORDER = [7,1,6,5,4,3,2,8,9];
+const KIND = { plain: "（そのまま）", unzip: "（中身をほどいた版）", tx: "（前処理した版）" };
+let plan = ORDER.slice(0, 8);
 const OK_EXT = "gif png jpg jpeg webp mp4 webm mov txt json md docx pptx epub csv ttf html svg pdf xlsx zip fig ics mp3 m4a tif tiff otf woff2 psd ai sketch step stp stl".split(" ");
 const fmt = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : n < 1073741824 ? (n/1048576).toFixed(2) + " MB" : (n/1073741824).toFixed(2) + " GB";
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -143,7 +147,7 @@ function startWorker() {
 function rows(results, running) {
   const max = Math.max(original, ...results.filter((r) => r.size).map((r) => r.size), 1);
   const best = results.filter((r) => r.size && r.method !== 0).sort((a, b) => a.size - b.size)[0];
-  const list = [{ method: 0, size: original }].concat(ORDER.map((m) => results.find((r) => r.method === m) || { method: m }));
+  const list = [{ method: 0, size: original }].concat(ORDER.filter((m) => plan.includes(m) || results.some((r) => r.method === m)).map((m) => results.find((r) => r.method === m) || { method: m }));
   $("bars").innerHTML = list.map((r) => {
     const w = r.size ? Math.max(1, r.size / max * 100) : 0;
     const win = !running && best && r.method === best.method;
@@ -155,11 +159,16 @@ function rows(results, running) {
 let liveResults = [], running = null;
 function onMsg(m) {
   if (m.type === "progress") {
-    if (m.phase === "zip") { $("workNote").textContent = "Zipの中身を調べています… " + Math.round((m.progress || 0) * 100) + "%"; }
-    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中" + (m.of > 1 ? (m.unpacked ? "（Zipをほどいた版）" : "（Zipのまま）") : ""); rows(liveResults, running); }
+    if (m.phase === "zip") { $("workNote").textContent = "圧縮済みの部分（Zip・PNG・PDFなど）を調べています… " + Math.round((m.progress || 0) * 100) + "%"; }
+    else if (m.phase === "bundled") { original = m.size; $("workNote").textContent = "ファイルを1つにまとめました"; }
+    else if (m.phase === "transform") { $("workNote").textContent = "数値データ向けの前処理を探しています… " + Math.round((m.progress || 0) * 100) + "%"; }
+    else if (m.phase === "pick") { $("workNote").textContent = "どの形で圧縮するか見比べています…"; }
+    else if (m.phase === "plan") { plan = m.methods; rows(liveResults, null); }
+    else if (m.phase === "blocks") { running = 9; if (!plan.includes(9)) plan = plan.concat(9); $("workNote").textContent = `${m.count}個の部分に分けて、それぞれ最適な方式を探しています… ` + Math.round((m.progress || 0) * 100) + "%"; rows(liveResults, 9); }
+    else if (m.phase === "method") { running = m.method; $("workNote").textContent = NAMES[m.method] + " で圧縮中" + (m.of > 1 ? KIND[m.kind] || "" : "") + (m.method === 8 ? "（時間がかかります）" : ""); rows(liveResults, running); }
     else if (m.phase === "methodDone") { liveResults.push(m.result); running = null; rows(liveResults, null); }
     else if (m.phase === "verify") { $("workNote").textContent = "元に戻せるか確かめています…"; }
-    else if (m.phase === "restore" || m.phase === "zipRestore") { $("workNote").textContent = m.phase === "zipRestore" ? "元のZipを組み立て直しています… " + Math.round((m.progress || 0) * 100) + "%" : "元に戻しています…"; }
+    else if (m.phase === "restore" || m.phase === "zipRestore") { $("workNote").textContent = m.phase === "zipRestore" ? "圧縮済みだった部分を組み立て直しています… " + Math.round((m.progress || 0) * 100) + "%" : "元に戻しています…"; }
   } else if (m.type === "compressed") showCompressed(m);
   else if (m.type === "restored") showRestored(m);
   else if (m.type === "error") fail(m.message);
@@ -188,7 +197,7 @@ function fail(msg) {
 
 function showCompressed(m) {
   end();
-  m.fileName = pendingName;
+  m.fileName = pendingName; original = m.size;
   const final = m.wrappedSize, saved = 1 - final / m.size;
   out = { name: m.fileName + ".minz.zip", buf: m.buf };
   $("save").classList.remove("hidden");
@@ -201,15 +210,20 @@ function showCompressed(m) {
     $("resCheck").innerHTML = `<span class="warn">このファイルはこれ以上小さくできませんでした</span>`;
   }
   let note = [];
-  if (m.zipInfo) {
-    if (m.zipInfo.regions && m.compare) {
-      const u = m.compare.unpacked, pl = m.compare.plain;
-      note.push(m.flags & 1
-        ? `Zipの中の ${m.zipInfo.regions}/${m.zipInfo.entries} 個のファイルをほどいてまとめ直しました（ほどいた版 ${fmt(u)}、Zipのまま ${fmt(pl)}）。元に戻すと、元のZipが1バイトも違わず作り直されます。`
-        : `Zipの中身をほどいた版（${fmt(u)}）より、Zipのまま圧縮したほう（${fmt(pl)}）が小さかったので、そちらを選びました。`);
-    }
-    else note.push("このZipは、作ったアプリの圧縮の仕方を再現できなかったため、中身をほどかずにそのまま圧縮しました。");
+  const kind = m.best.kind;
+  if (m.zipInfo && m.compare) {
+    const u = m.compare.unpacked, pl = m.compare.plain, z = m.zipInfo;
+    const what = z.zip ? `Zipの中の ${z.regions} 個のファイル` : z.png ? "PNGの画像データ" : `圧縮済みの部分 ${z.regions} か所`;
+    note.push(kind === "unzip"
+      ? `${what}をほどいてから圧縮しました（ほどいた版 ${fmt(u)}、そのまま ${fmt(pl)}）。元に戻すと、1バイトも違わず作り直されます。`
+      : `中身をほどいた版（${fmt(u)}）より、そのまま圧縮したほう（${fmt(pl)}）が小さかったので、そちらを選びました。`);
+    if (kind === "unzip" && z.jpegs) note.push(`中のJPEG ${z.jpegs} 枚は画質を変えずに詰め直しました。`);
   }
+  if (kind === "tx" && m.compare) note.push(`数値データ向けの前処理（差分・並べ替え）をかけてから圧縮しました（前処理あり ${fmt(m.compare.tx)}、なし ${fmt(m.compare.plain)}）。`);
+  if (m.best.method === 4 && m.filter && kind === "plain") note.push("実行ファイル向けの変換（" + m.filter + "）をかけて圧縮しました。");
+  if (m.best.method === 7) note.push("JPEGを画質を変えずに詰め直しました。元に戻すと同じJPEGファイルに戻ります。");
+  if (m.best.method === 9) note.push(`ファイルを中身の種類ごとに ${m.best.blocks} 個に分けて、それぞれいちばん縮む方式で圧縮しました。`);
+  if (m.best.method === 8 || m.best.method === 9) note.push("ZPAQで圧縮したファイルは、元に戻すときも同じくらい時間がかかります。");
   if (saved <= 0.03) note.push("写真・動画・音楽・圧縮済みのファイルは、中の無駄がもう取り除かれているので、どの方式でもほとんど縮みません。保存しても容量はほぼ同じです。");
   note.push("保存されるのは .minz.zip です。元に戻すときは、このページでそのファイル（または中の .minz）を選んでください。");
   $("resNote").textContent = note.join(" ");
@@ -258,17 +272,20 @@ function storedZip(name, data) {
 }
 
 function isOurs(u8) {
-  if (u8[0] === 0x4d && u8[1] === 0x4e && u8[2] === 0x5a && u8[3] === 1) return true;
+  if (u8[0] === 0x4d && u8[1] === 0x4e && u8[2] === 0x5a && u8[3] >= 1 && u8[3] <= 3) return true;
   return false;
 }
 
-async function handle(file) {
-  if (!file) return;
+async function handle(list) {
+  const files = Array.from(list || []);
+  if (!files.length) return;
+  if (files.length > 1) return handleMany(files);
+  const file = files[0];
   const buf = await file.arrayBuffer();
   const head = new Uint8Array(buf, 0, Math.min(64, buf.byteLength));
   const restore = isOurs(head) || /\.minz(\.zip)?$/i.test(file.name);
   original = buf.byteLength;
-  liveResults = []; running = null;
+  liveResults = []; running = null; plan = ORDER.slice(0, 8);
   begin(restore ? "元に戻しています" : "圧縮しています");
   $("workNote").textContent = "準備しています（初回は数秒かかります）";
   if (!restore) rows([], null);
@@ -280,12 +297,24 @@ async function handle(file) {
   worker.postMessage(restore ? { type: "decompress", buf } : { type: "compress", name: file.name, buf }, [buf]);
 }
 
-$("file").addEventListener("change", (e) => { handle(e.target.files[0]); e.target.value = ""; });
+async function handleMany(files) {
+  const bufs = await Promise.all(files.map((f) => f.arrayBuffer()));
+  original = bufs.reduce((s, b) => s + b.byteLength, 0);
+  liveResults = []; running = null; plan = ORDER.slice(0, 8);
+  begin(`${files.length}個のファイルをまとめて圧縮しています`);
+  $("workNote").textContent = "準備しています（初回は数秒かかります）";
+  rows([], null);
+  try { await startWorker(); } catch (e) { fail(e.message); return; }
+  pendingName = `まとめ（${files.length}個）.zip`;
+  worker.postMessage({ type: "compress", name: pendingName, files: files.map((f, i) => ({ name: f.name, buf: bufs[i] })) }, bufs);
+}
+
+$("file").addEventListener("change", (e) => { handle(e.target.files); e.target.value = ""; });
 const drop = $("drop");
 drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } });
 drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handle(e.dataTransfer.files[0]); });
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); handle(e.dataTransfer.files); });
 $("save").addEventListener("click", save);
 $("again").addEventListener("click", () => { $("result").classList.add("hidden"); $("work").classList.add("hidden"); $("file").click(); });
 }

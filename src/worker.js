@@ -1,5 +1,5 @@
 import { loadCodecs } from "./codecs-web.js";
-import { compressBest, decompressContainer, readUpload, storedZip } from "./core.js";
+import { compressBest, decompressContainer, readUpload, storedZip, bundle } from "./core.js";
 
 let ready = null, base = self.location.href;
 const fetchBytes = async (name) => {
@@ -23,11 +23,12 @@ self.onmessage = async (ev) => {
     if (!ready) ready = loadCodecs(fetchBytes);
     const { codecs } = await ready;
     if (m.type === "compress") {
-      const data = new Uint8Array(m.buf);
+      const data = m.files ? bundle(m.files.map((f) => ({ name: f.name, data: new Uint8Array(f.buf) }))) : new Uint8Array(m.buf);
+      if (m.files) post({ type: "progress", phase: "bundled", size: data.length });
       const r = await compressBest(data, m.name, codecs, (p) => post({ type: "progress", ...p }));
       const wrapped = own(storedZip(m.name + ".minz", r.container));
       post({ type: "compressed", size: data.length, containerSize: r.container.length, wrappedSize: wrapped.length,
-        best: r.best, results: r.results, zipInfo: r.zipInfo, flags: r.flags, compare: r.compare,
+        best: r.best, results: r.results, zipInfo: r.zipInfo, txInfo: r.txInfo, filter: r.filter, name: m.name, flags: r.flags, compare: r.compare,
         buf: wrapped.buffer }, [wrapped.buffer]);
     } else if (m.type === "decompress") {
       const container = readUpload(new Uint8Array(m.buf));
